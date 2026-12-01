@@ -1238,9 +1238,12 @@ public class ProductProductionServiceImpl
         Date from = query == null ? null : query.getProduceDateFrom();
         Date to = query == null ? null : query.getProduceDateTo();
         Integer hasDamage = query == null ? null : query.getHasDamage();
+        Long storeId = query == null ? null : query.getStoreId();
         // belongType / belongTypes（产品品类多选，R70 优先 IN，product_info 维度）/ productType（组内同值）/
-        // productName(LIKE) 下推 mapper WHERE；hasDamage（是否存在损坏）作用于组维度，下推 mapper HAVING（row50）
-        return baseMapper.selectProductionGroupList(produceNo, productName, belongType, belongTypes, productType, from, to, hasDamage);
+        // productName(LIKE) 下推 mapper WHERE；hasDamage（是否存在损坏）作用于组维度，下推 mapper HAVING（row50）；
+        // storeId（需求门店）先过滤生产记录与明日需求再分组（D-0230）。列表与导出同走本方法
+        return baseMapper.selectProductionGroupList(produceNo, productName, belongType, belongTypes, productType, from, to,
+            hasDamage, storeId);
     }
 
     @Override

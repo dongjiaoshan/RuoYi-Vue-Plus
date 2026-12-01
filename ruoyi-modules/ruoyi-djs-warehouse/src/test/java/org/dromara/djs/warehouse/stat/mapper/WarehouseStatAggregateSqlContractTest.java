@@ -145,4 +145,25 @@ class WarehouseStatAggregateSqlContractTest {
                 "COUNT(CASE WHEN slaughter_count > 0 THEN bar_yield_rate END)")
             .doesNotContain("SUM(finished_arrive_weight)");
     }
+
+    @Test
+    @DisplayName("V7 row101：作物日表领用/退回与毛菜损耗排除纯外购地块货（有外购入库且从无采摘入库）")
+    void cropFlowAndLossExcludePurchaseOnlyPlotGoods() throws Exception {
+        String exclusion = "AND NOT (EXISTS (SELECT 1 FROM t_warehouse_stock_flow x "
+            + "WHERE x.tenant_id = #{tenantId} AND x.del_flag = '0' "
+            + "AND x.product_id = sf.product_id AND x.plot_id = sf.plot_id "
+            + "AND x.flow_type = 'veg_purchase_in') "
+            + "AND NOT EXISTS (SELECT 1 FROM t_warehouse_stock_flow h "
+            + "WHERE h.tenant_id = #{tenantId} AND h.del_flag = '0' "
+            + "AND h.product_id = sf.product_id AND h.plot_id = sf.plot_id "
+            + "AND h.flow_type IN ('veg_stock_in', 'veg_receive_in')))";
+
+        assertThat(select("selectCropFlowAgg", String.class, String.class))
+            .contains("AND sf.plot_id IS NOT NULL " + exclusion + " GROUP BY pr.crop_id");
+        // 只排除毛菜损耗那一支（带地块）；按产品归集的生产 / 录入损耗不动
+        String loss = select("selectCropLossAgg", String.class, String.class);
+        assertThat(loss).contains("AND sf.loss_type = 'veg_handle_loss' AND sf.plot_id IS NOT NULL "
+            + exclusion + " UNION ALL");
+        assertThat(loss.indexOf("veg_purchase_in")).isEqualTo(loss.lastIndexOf("veg_purchase_in"));
+    }
 }

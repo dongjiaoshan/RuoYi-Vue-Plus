@@ -74,6 +74,16 @@ public class VegPurchaseBo {
     private String pigEarNo;
 
     /**
+     * 果蔬溯源码 = 地块 ID（V7 row101，仅配了「外购追溯码配置」的果蔬产品有意义，<b>非必填</b>）。
+     *
+     * <p>mp 侧候选项 = {@code /purchaseTracePlots}（配置原材料近 30 天出库过的地块），后端按同一份候选校验。
+     * 填了则这批外购货进<b>该产品 + 该地块</b>的库存篮（{@code location_stock.plot_id}）并写进
+     * {@code stock_flow.plot_id}，后续领用打包的追溯码带这个地块；流水类型仍是 {@code veg_purchase_in}，
+     * 不算采摘入库。不填则进产品通用篮。与 {@link #pigEarNo} 不能同时填。</p>
+     */
+    private Long plotId;
+
+    /**
      * 入库人 userId（FK → sys_user.user_id；可选，mp 入库人下拉，缺省时取当前登录用户）。
      */
     private Long operatorId;

@@ -267,6 +267,9 @@ public interface ProductProductionMapper extends BaseMapperPlus<ProductProductio
      * @param beginDate   生产日期起（空则不过滤）
      * @param endDate     生产日期止（空则不过滤）
      * @param hasDamage   是否存在损坏（组维度 HAVING：1=有 / 0=无；空则不过滤）
+     * @param storeId     需求门店过滤（空则不过滤）。选中后<b>先按门店过滤再分组</b>（D-0230）：生产记录按
+     *                    {@code pp.store_id}、明日需求量按需求单 {@code store_id} 两边同时收窄，生产量 / 满足率 /
+     *                    件数 / 原材料消耗 / 损坏量 / 需求门店数都只算这家店；该店没有生产记录的组不出行。
      * @return 分组聚合行（按生产日期倒序 + 组内最大生产时间倒序）
      */
     @Select({
@@ -311,6 +314,9 @@ public interface ProductProductionMapper extends BaseMapperPlus<ProductProductio
         "         FROM t_warehouse_demand_manage",
         "        WHERE del_flag = '0'",
         "          AND demand_status NOT IN ('CANCELLED', 'DELETED')",
+        "          <if test='storeId != null'>",
+        "            AND store_id = #{storeId}",
+        "          </if>",
         "        GROUP BY tenant_id, product_id, DATE(demand_date)",
         "  ) dm",
         "         ON dm.tenant_id = pp.tenant_id",
@@ -340,6 +346,9 @@ public interface ProductProductionMapper extends BaseMapperPlus<ProductProductio
         "   <if test='endDate != null'>",
         "     AND DATE(pp.produce_date) &lt;= DATE(#{endDate})",
         "   </if>",
+        "   <if test='storeId != null'>",
+        "     AND pp.store_id = #{storeId}",
+        "   </if>",
         " GROUP BY pp.product_id, DATE(pp.produce_date)",
         "   <if test='hasDamage != null'>",
         "     <choose>",
@@ -357,7 +366,8 @@ public interface ProductProductionMapper extends BaseMapperPlus<ProductProductio
                                                              @Param("productType") Integer productType,
                                                              @Param("beginDate") Date beginDate,
                                                              @Param("endDate") Date endDate,
-                                                             @Param("hasDamage") Integer hasDamage);
+                                                             @Param("hasDamage") Integer hasDamage,
+                                                             @Param("storeId") Long storeId);
 
     /**
      * 标损/修改：把一条生产记录置为损坏（{@code is_damaged=1}）并写损坏凭证图 / 备注 / 标损时间（契约 b）。

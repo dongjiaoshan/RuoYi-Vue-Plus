@@ -470,6 +470,25 @@ public interface WarehouseStatAggregateMapper {
         """;
 
     /**
+     * 排除纯外购地块货（V7 row101）：{@code sf} 这条（产品, 地块）有过外购入库（{@code veg_purchase_in}）、
+     * 且从没有过采摘类入库（{@code veg_stock_in} / {@code veg_receive_in}）时不计入作物日表。
+     *
+     * <p>外购货选了果蔬溯源码后也带 {@code plot_id}，不排除就会按地块种植记录算到该地块的作物头上。
+     * 同一（产品, 地块）自产和外购都进过货的照旧计入。用于 {@code sf} 带 {@code product_id} / {@code plot_id}
+     * 的流水表与损耗表。</p>
+     */
+    String NOT_PURCHASE_ONLY_PLOT_GOODS = """
+          AND NOT (EXISTS (SELECT 1 FROM t_warehouse_stock_flow x
+                            WHERE x.tenant_id = #{tenantId} AND x.del_flag = '0'
+                              AND x.product_id = sf.product_id AND x.plot_id = sf.plot_id
+                              AND x.flow_type = 'veg_purchase_in')
+               AND NOT EXISTS (SELECT 1 FROM t_warehouse_stock_flow h
+                                WHERE h.tenant_id = #{tenantId} AND h.del_flag = '0'
+                                  AND h.product_id = sf.product_id AND h.plot_id = sf.plot_id
+                                  AND h.flow_type IN ('veg_stock_in', 'veg_receive_in')))
+        """;
+
+    /**
      * 当日有任意处理记录的作物 ID 列表（不区分地块，只按作物，A#9）。
      * 取毛菜处理、月台接收、饲喂台账和显式绑定来源的生产领用/退回的作物并集。
      *
@@ -548,6 +567,7 @@ public interface WarehouseStatAggregateMapper {
      * 作物维度生产领用 / 退回（stock_flow 只有 plot_id 无 crop_id；经 t_warehouse_planting_record
      * 的 plot_id→crop_id 桥接到作物，crop_id 直接对 t_plant_crop_info.id）。返 Map(cropId, pickWeight, returnWeight)。
      * 同一茬的显式原料绑定优先；无显式绑定时沿用当日有效的种植记录规则。
+     * 纯外购地块货不计（{@link #NOT_PURCHASE_ONLY_PLOT_GOODS}）。
      */
     @Select("""
         SELECT pr.crop_id AS cropId,
@@ -567,6 +587,7 @@ public interface WarehouseStatAggregateMapper {
           AND DATE(sf.flow_date) = #{statDate}
           AND sf.flow_type IN ('prod_pick_out', 'prod_return_in')
           AND sf.plot_id IS NOT NULL
+        """ + NOT_PURCHASE_ONLY_PLOT_GOODS + """
         GROUP BY pr.crop_id
         """)
     List<Map<String, Object>> selectCropFlowAgg(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
@@ -577,7 +598,8 @@ public interface WarehouseStatAggregateMapper {
      * <p><b>归集键按 loss_type 分两路</b>：</p>
      * <ul>
      *   <li>毛菜损耗 veg_handle_loss：毛菜间产生、带 plot_id → 经 t_warehouse_planting_record
-     *       的 plot_id→crop_id 桥接（取 statDate 当日有效的最近一条种植记录，避免轮作多记录行膨胀）。</li>
+     *       的 plot_id→crop_id 桥接（取 statDate 当日有效的最近一条种植记录，避免轮作多记录行膨胀）。
+     *       纯外购地块货不计（{@link #NOT_PURCHASE_ONLY_PLOT_GOODS}）。</li>
      *   <li>生产损耗 production_loss / 录入损耗 manual_loss：product 维度产生、plot_id 多为 NULL，
      *       经 product_id → 作物主产品反解到 crop_id（作物主产品 = lf.product_id）。
      *       原 plot 桥接会因 plot_id NULL 整条漏量，改 product 归集补全。</li>
@@ -608,6 +630,7 @@ public interface WarehouseStatAggregateMapper {
             AND DATE(sf.loss_date) = #{statDate}
             AND sf.loss_type = 'veg_handle_loss'
             AND sf.plot_id IS NOT NULL
+        """ + NOT_PURCHASE_ONLY_PLOT_GOODS + """
           UNION ALL
           SELECT c.id AS cropId,
                  0 AS vegHandleLoss,

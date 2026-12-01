@@ -80,7 +80,7 @@ public interface IProductProductionService {
      * 生产量(SUM product_weight) / 件数(COUNT)。逐件明细经「查看」下钻
      * {@link #queryItemPageList} 子页。范式同 DemandManage 聚合（全量查 + 内存分页）。</p>
      */
-    /** 与分页主列表同查询的全量聚合行，供导出。 */
+    /** 与分页主列表同查询的全量聚合行，供导出；{@code query.storeId} 先按需求门店过滤再分组（D-0230）。 */
     List<ProductProductionGroupVo> queryGroupList(ProductProductionQuery query);
 
     TableDataInfo<ProductProductionGroupVo> queryGroupPageList(ProductProductionQuery query, PageQuery pageQuery);

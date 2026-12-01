@@ -71,6 +71,7 @@ import org.mockito.quality.Strictness;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -1281,5 +1282,146 @@ class TracePublicServiceImplTest {
         e.setTraceTime(time);
         e.setOperatorId(operatorId);
         return e;
+    }
+
+    // ============================ V7 row101：外购批次的种植记录 ============================
+
+    private static final Long SOURCE_CROP_ID = 60001L;
+    private static final Date OUTSOURCE_PACK_TIME =
+        java.sql.Timestamp.valueOf(LocalDateTime.of(2026, 6, 25, 9, 0));
+
+    /** 一张带地块的果蔬码 + 打包记录（原材料 = {@link #MATERIAL_ID}）；追溯码自身没有采摘日期。 */
+    private void stubPackedVegCode() {
+        TraceCode code = new TraceCode();
+        code.setProduceCode(VEG_CODE);
+        code.setCodeType("veg");
+        code.setProductId(PRODUCT_ID);
+        code.setPlotId(PLOT_ID);
+        when(traceCodeMapper.selectOne(any(Wrapper.class))).thenReturn(code);
+        when(traceEventMapper.selectList(any(Wrapper.class))).thenReturn(List.of());
+        ProductProduction pack = new ProductProduction();
+        pack.setTraceCode(VEG_CODE);
+        pack.setMaterialId(MATERIAL_ID);
+        pack.setProduceTime(OUTSOURCE_PACK_TIME);
+        when(productProductionMapper.selectOne(any(Wrapper.class))).thenReturn(pack);
+    }
+
+    private static PlantingRecord sourcePlanting() {
+        PlantingRecord planting = new PlantingRecord();
+        planting.setPlotId(PLOT_ID);
+        planting.setCropId(SOURCE_CROP_ID);
+        planting.setPlantDate(java.sql.Date.valueOf(LocalDate.of(2026, 5, 10)));
+        planting.setHarvestDate(java.sql.Date.valueOf(LocalDate.of(2026, 6, 5)));
+        planting.setDataDate(java.sql.Timestamp.valueOf(LocalDateTime.of(2026, 6, 5, 20, 59, 0)));
+        return planting;
+    }
+
+    private static LocalDateTime nodeTime(PublicTraceVo vo, String content) {
+        return vo.getTimeline().stream().filter(n -> content.equals(n.getTraceContent()))
+            .map(PublicTraceVo.TimelineNode::getTraceTime).findFirst().orElse(null);
+    }
+
+    private List<AbstractWrapper<?, ?, ?>> capturedPlantingQueries(int times) {
+        ArgumentCaptor<Wrapper> cap = ArgumentCaptor.forClass(Wrapper.class);
+        Mockito.verify(plantingRecordMapper, Mockito.times(times)).selectOne(cap.capture());
+        return cap.getAllValues().stream()
+            .<AbstractWrapper<?, ?, ?>>map(w -> (AbstractWrapper<?, ?, ?>) w).toList();
+    }
+
+    /** 收窄之前的两条种植记录查询（精确按产品 → 退化按地块），逐字对照用。 */
+    private static List<LambdaQueryWrapper<PlantingRecord>> unnarrowedQueries(LocalDate batchDate) {
+        LambdaQueryWrapper<PlantingRecord> exact = new LambdaQueryWrapper<PlantingRecord>()
+            .eq(PlantingRecord::getPlotId, PLOT_ID)
+            .le(PlantingRecord::getHarvestDate, batchDate)
+            .orderByDesc(PlantingRecord::getHarvestDate)
+            .orderByDesc(PlantingRecord::getId)
+            .last("limit 1")
+            .eq(PlantingRecord::getProductId, PRODUCT_ID);
+        LambdaQueryWrapper<PlantingRecord> byPlot = new LambdaQueryWrapper<PlantingRecord>()
+            .eq(PlantingRecord::getPlotId, PLOT_ID)
+            .le(PlantingRecord::getHarvestDate, batchDate)
+            .orderByDesc(PlantingRecord::getHarvestDate)
+            .orderByDesc(PlantingRecord::getId)
+            .last("limit 1");
+        return List.of(exact, byPlot);
+    }
+
+    private static void assertSameQueries(List<AbstractWrapper<?, ?, ?>> actual,
+                                          List<LambdaQueryWrapper<PlantingRecord>> expected) {
+        assertThat(actual).hasSameSizeAs(expected);
+        for (int i = 0; i < expected.size(); i++) {
+            assertThat(actual.get(i).getTargetSql()).isEqualTo(expected.get(i).getTargetSql());
+            assertThat(actual.get(i).getParamNameValuePairs()).isEqualTo(expected.get(i).getParamNameValuePairs());
+        }
+    }
+
+    @Test
+    @DisplayName("V7 row101·外购批次（无采摘入库 + 本地块有外购入库）：种植记录限定在配置原料对应的作物里")
+    void outsourceBatch_plantingNarrowedToSourceCrop() {
+        stubPackedVegCode();
+        when(stockFlowMapper.selectOne(any(Wrapper.class))).thenReturn(pickFlow(PICK_LOCATION_ID), (StockFlow) null);
+        when(plantingRecordMapper.selectOutsourceSourceCropIds(MATERIAL_ID, PLOT_ID, OUTSOURCE_PACK_TIME))
+            .thenReturn(List.of(SOURCE_CROP_ID));
+        when(plantingRecordMapper.selectOne(any(Wrapper.class))).thenReturn((PlantingRecord) null, sourcePlanting());
+
+        PublicTraceVo vo = service.getByProduceCode(VEG_CODE);
+
+        for (AbstractWrapper<?, ?, ?> w : capturedPlantingQueries(2)) {
+            assertThat(w.getTargetSql()).contains("crop_id IN (?)");
+            assertThat(w.getParamNameValuePairs().values()).contains(PLOT_ID, SOURCE_CROP_ID);
+        }
+        // 种植 / 采摘节点来自来源作物那一茬：种植日 + 开采时刻
+        assertThat(nodeTime(vo, "sowing")).isEqualTo(LocalDateTime.of(2026, 5, 10, 0, 0));
+        assertThat(nodeTime(vo, "harvest")).isEqualTo(LocalDateTime.of(2026, 6, 5, 20, 59, 0));
+    }
+
+    @Test
+    @DisplayName("V7 row101·外购批次收窄后查不到种植记录：不回退去取别的作物，种植和采摘节点不显示")
+    void outsourceBatch_noRecordForSourceCrop_noFallbackToOtherCrop() {
+        stubPackedVegCode();
+        when(stockFlowMapper.selectOne(any(Wrapper.class))).thenReturn(pickFlow(PICK_LOCATION_ID), (StockFlow) null);
+        when(plantingRecordMapper.selectOutsourceSourceCropIds(MATERIAL_ID, PLOT_ID, OUTSOURCE_PACK_TIME))
+            .thenReturn(List.of(SOURCE_CROP_ID));
+        when(plantingRecordMapper.selectOne(any(Wrapper.class))).thenReturn(null);
+
+        PublicTraceVo vo = service.getByProduceCode(VEG_CODE);
+
+        // 按采摘日 / 按种植日各两条（精确产品 + 仅地块），条条带来源作物
+        for (AbstractWrapper<?, ?, ?> w : capturedPlantingQueries(4)) {
+            assertThat(w.getTargetSql()).contains("crop_id IN (?)");
+        }
+        assertThat(nodeTime(vo, "sowing")).isNull();
+        assertThat(nodeTime(vo, "harvest")).isNull();
+        assertThat(nodeTime(vo, "pack")).isNotNull();
+    }
+
+    @Test
+    @DisplayName("V7 row101·有采摘入库的批次：不查外购来源，种植记录查询与收窄前逐字一致")
+    void harvestedBatch_plantingQueryUnchanged() {
+        stubPackedVegCode();
+        StockFlow inbound = new StockFlow();
+        inbound.setFlowDate(java.sql.Timestamp.valueOf(LocalDateTime.of(2026, 6, 20, 16, 40, 0)));
+        when(stockFlowMapper.selectOne(any(Wrapper.class))).thenReturn(pickFlow(PICK_LOCATION_ID), inbound);
+        when(plantingRecordMapper.selectOne(any(Wrapper.class))).thenReturn((PlantingRecord) null, sourcePlanting());
+
+        PublicTraceVo vo = service.getByProduceCode(VEG_CODE);
+
+        Mockito.verify(plantingRecordMapper, Mockito.never()).selectOutsourceSourceCropIds(any(), any(), any());
+        assertSameQueries(capturedPlantingQueries(2), unnarrowedQueries(LocalDate.of(2026, 6, 20)));
+        assertThat(nodeTime(vo, "harvest")).isEqualTo(LocalDateTime.of(2026, 6, 20, 16, 40, 0));
+    }
+
+    @Test
+    @DisplayName("V7 row101·没有采摘入库但本地块也没有外购入库：种植记录查询与收窄前逐字一致")
+    void noHarvestNoPurchase_plantingQueryUnchanged() {
+        stubPackedVegCode();
+        when(stockFlowMapper.selectOne(any(Wrapper.class))).thenReturn(pickFlow(PICK_LOCATION_ID), (StockFlow) null);
+        when(plantingRecordMapper.selectOutsourceSourceCropIds(MATERIAL_ID, PLOT_ID, OUTSOURCE_PACK_TIME))
+            .thenReturn(List.of());
+        when(plantingRecordMapper.selectOne(any(Wrapper.class))).thenReturn((PlantingRecord) null, sourcePlanting());
+
+        service.getByProduceCode(VEG_CODE);
+
+        assertSameQueries(capturedPlantingQueries(2), unnarrowedQueries(LocalDate.of(2026, 6, 25)));
     }
 }

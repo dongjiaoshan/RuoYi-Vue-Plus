@@ -8,6 +8,7 @@ import org.dromara.djs.warehouse.veg.domain.PlantingRecord;
 import org.dromara.djs.warehouse.veg.domain.vo.PendingPlantingRecordVo;
 import org.dromara.djs.warehouse.veg.domain.vo.VegPlotDetailVo;
 
+import java.util.Date;
 import java.util.List;
 
 /**
@@ -44,6 +45,45 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
         + "          AND d.is_pick = 1 AND d.del_flag = '0')"
         + " ORDER BY p.data_date DESC, p.id DESC LIMIT 50")
     List<PendingPlantingRecordVo> selectPendingList();
+
+    /**
+     * 外购批次的来源作物（V7 row101，公开追溯页认种植记录用）。
+     *
+     * <p>当原材料 {@code materialProductId} 在本地块、打包前有过外购入库流水（{@code veg_purchase_in}）时，
+     * 返回它「外购追溯码配置」里各果蔬原材料对应的作物（{@code t_plant_crop_product}）。
+     * 没有这样的外购流水、没配置或配置原料没挂作物 → 空 list。</p>
+     *
+     * @param materialProductId 追溯码对应生产记录的原材料产品 ID
+     * @param plotId            追溯码地块 ID
+     * @param packTime          打包时刻；为空不设时间上界
+     * @return 作物 ID（去重）
+     */
+    @Select("""
+        <script>
+        SELECT DISTINCT cp.crop_id
+          FROM t_warehouse_product_outsource_trace t
+          JOIN t_warehouse_product_info m
+                 ON m.id = t.material_product_id AND m.tenant_id = '1001' AND m.del_flag = '0'
+                AND m.belong_type = 'vegetable' AND m.product_attr = 2
+          JOIN t_plant_crop_product cp
+                 ON cp.product_id = m.id AND cp.tenant_id = '1001' AND cp.del_flag = '0'
+         WHERE t.tenant_id = '1001'
+           AND t.del_flag = '0'
+           AND t.product_id = #{materialProductId}
+           AND EXISTS (SELECT 1
+                         FROM t_warehouse_stock_flow f
+                        WHERE f.tenant_id = '1001' AND f.del_flag = '0'
+                          AND f.product_id = #{materialProductId}
+                          AND f.plot_id = #{plotId}
+                          AND f.flow_type = 'veg_purchase_in'
+                          <if test="packTime != null">
+                          AND f.flow_date &lt;= #{packTime}
+                          </if>)
+        </script>
+        """)
+    List<Long> selectOutsourceSourceCropIds(@Param("materialProductId") Long materialProductId,
+                                            @Param("plotId") Long plotId,
+                                            @Param("packTime") Date packTime);
 
     /**
      * 推进 planting_record.handle_status（pending → processing / processing → done）。

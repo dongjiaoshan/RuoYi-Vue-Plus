@@ -215,6 +215,43 @@ class InoutStatShipmentMysqlTest {
         assertThat(mapper.selectOutSummary("1001",query,EXCLUDED).getWeightQty()).isEqualByComparingTo("122.750");
     }
 
+    @Test
+    void outStoreFilterKeepsOnlyThatStoreAcrossListSummaryAndDetail() throws SQLException {
+        // 没有需求门店关联的出库（门店列显示「-」）选中门店后不应出现
+        flow(3, "backstage_out", "kitchen", "2", null, null, "2026-11-05");
+        InoutStatQuery query = query("2026-11-05", "2026-11-05");
+        query.setOutStoreId(11L);
+
+        List<InoutStatOutVo> rows = mapper.selectOutStatList("1001", query, EXCLUDED);
+        assertThat(rows).hasSize(2).allSatisfy(row -> {
+            assertThat(row.getStoreId()).isEqualTo(11L);
+            assertThat(row.getStoreName()).isEqualTo("二七店");
+        });
+        // 手算：二七店 = 右半扇发货 61.750 + 其他发货 13.500
+        assertThat(mapper.selectOutSummary("1001", query, EXCLUDED).getWeightQty())
+            .isEqualByComparingTo("75.250");
+        assertThat(mapper.selectOutSummary("1001", query, EXCLUDED).getProductCount()).isEqualTo(2);
+        assertThat(mapper.selectOutSummary("1001", query, EXCLUDED).getOutDestCount()).isEqualTo(1);
+        for (InoutStatOutVo row : rows) {
+            InoutStatDetailQuery detail = new InoutStatDetailQuery();
+            detail.setDateFrom(query.getDateFrom());
+            detail.setDateTo(query.getDateTo());
+            detail.setOutStoreId(query.getOutStoreId());
+            detail.setProductCode(row.getProductCode());
+            detail.setOutDest(row.getStockOutDest());
+            detail.setStoreId(row.getStoreId());
+            assertThat(mapper.selectOutDetailList("1001", detail, EXCLUDED))
+                .hasSize(1).allSatisfy(item -> assertThat(item.getStoreName()).isEqualTo("二七店"));
+        }
+
+        query.setOutStoreId(12L);
+        assertThat(mapper.selectOutSummary("1001", query, EXCLUDED).getWeightQty())
+            .isEqualByComparingTo("61.000");
+        query.setOutStoreId(null);
+        assertThat(mapper.selectOutSummary("1001", query, EXCLUDED).getWeightQty())
+            .isEqualByComparingTo("138.250");
+    }
+
     private void assertWeight(String from, String to, String expected) {
         assertThat(mapper.selectOutSummary("1001", query(from, to), EXCLUDED).getWeightQty())
             .isEqualByComparingTo(expected);

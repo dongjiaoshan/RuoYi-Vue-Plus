@@ -26,6 +26,7 @@ import org.dromara.djs.warehouse.vegreceive.domain.VegReceive;
 import org.dromara.djs.warehouse.vegreceive.domain.bo.VegInboundBo;
 import org.dromara.djs.warehouse.vegreceive.domain.bo.VegPurchaseBo;
 import org.dromara.djs.warehouse.vegreceive.domain.vo.VegInboundPlotVo;
+import org.dromara.djs.warehouse.vegreceive.domain.vo.VegPurchaseTraceVo;
 import org.dromara.djs.warehouse.vegreceive.domain.vo.VegReceiveItemVo;
 import org.dromara.djs.warehouse.vegreceive.mapper.VegReceiveMapper;
 import org.dromara.djs.warehouse.vegreceive.service.IVegReceiveService;
@@ -50,7 +51,8 @@ import java.util.Set;
  *       (作物, 产品, 地块) 校验剩余可入量，超量抛 {@link ServiceException}。</li>
  *   <li>{@link #purchase} 外购：resolve supplier（业务短码 → id+name）+ 本表 INSERT（receiveType=2）+
  *       {@code location_stock} 按 {@code productId} 维度 UPSERT（复用
- *       {@link LocationStockMapper#addByProductLocation}）+ {@code stock_flow} INSERT（{@code veg_purchase_in / IN}）。</li>
+ *       {@link LocationStockMapper#addByProductLocation}；录了耳号进耳号篮，选了果蔬溯源码进
+ *       {@code (库位, 产品, 地块)} 篮）+ {@code stock_flow} INSERT（{@code veg_purchase_in / IN}）。</li>
  *   <li>任一 RuntimeException / ServiceException 触发整体回滚（{@code @Transactional(rollbackFor = Exception.class)}）。</li>
  * </ul>
  *
@@ -383,6 +385,10 @@ public class VegReceiveServiceImpl implements IVegReceiveService {
         // 1. 校验外购食材原料（product_type=1 且 product_attr=2 且 is_buy_out=1）存在
         //    —— 判据与完整说明见同文件 requirePurchaseProduct；缺 is_buy_out=1 会放进「未开外购」的食材。
         ProductInfo product = requirePurchaseProduct(bo.getCropId());
+        // row132 猪只耳号 / row101 果蔬溯源码（地块）：两者都选填、不能同时填；地块不对就在任何写入之前拒绝
+        String earNo = trimToNull(bo.getPigEarNo());
+        Long plotId = bo.getPlotId();
+        requirePurchaseTracePlot(product.getId(), plotId, earNo);
 
         // 2. resolve supplier（业务短码 → id+name；查不到只存名称、id 置 null，不阻塞入库）
         Supplier supplier = resolveSupplier(bo.getSupplier());
@@ -405,19 +411,24 @@ public class VegReceiveServiceImpl implements IVegReceiveService {
         receive.setReceiveTime(new Date());
         vegReceiveMapper.insert(receive);
 
-        // 4. UPSERT location_stock。row132：录了猪只耳号 → 进该耳号的篮子（追溯归属跟着耳号走）；
-        //    没录 → 维持原口径进产品通用篮。两个篮子互不可见，各记各账（见 LocationStockMapper 注释）。
-        String earNo = trimToNull(bo.getPigEarNo());
-        int affected = earNo != null
-            ? locationStockMapper.addByProductLocationEarNo(
-                bo.getLocationId(), bo.getCropId(), earNo, bo.getWeight(), userId)
-            : locationStockMapper.addByProductLocation(
-                bo.getLocationId(), bo.getCropId(), bo.getWeight(), userId);
-        if (affected == 0) {
-            insertProductStockRow(bo.getLocationId(), product, bo.getWeight(), userId, earNo);
+        // 4. UPSERT location_stock。row101：选了果蔬溯源码 → 进该产品在该地块的篮子；
+        //    row132：录了猪只耳号 → 进该耳号的篮子（追溯归属跟着耳号走）；
+        //    都没填 → 进产品通用篮。三种篮子互不可见，各记各账（见 LocationStockMapper 注释）。
+        if (plotId != null) {
+            addPurchaseStockToPlotBasket(bo.getLocationId(), product, plotId, bo.getWeight(), userId);
+        } else {
+            int affected = earNo != null
+                ? locationStockMapper.addByProductLocationEarNo(
+                    bo.getLocationId(), bo.getCropId(), earNo, bo.getWeight(), userId)
+                : locationStockMapper.addByProductLocation(
+                    bo.getLocationId(), bo.getCropId(), bo.getWeight(), userId);
+            if (affected == 0) {
+                insertProductStockRow(bo.getLocationId(), product, bo.getWeight(), userId, earNo, null);
+            }
         }
 
-        // 5. INSERT stock_flow（veg_purchase_in / IN，product + supplier 关联；row132 带上耳号）
+        // 5. INSERT stock_flow（veg_purchase_in / IN，product + supplier 关联；带上耳号 / 地块）。
+        //    带地块也仍是 veg_purchase_in —— 外购不是采摘，不进采摘产量（D-0217），追溯采摘节点也不认它（D-0119）。
         StockFlow flow = new StockFlow();
         flow.setFlowNo(flowNo);
         flow.setFlowDate(new Date());
@@ -429,10 +440,21 @@ public class VegReceiveServiceImpl implements IVegReceiveService {
         flow.setChangeQuantity(bo.getWeight());
         flow.setSupplierId(supplier != null ? supplier.getId() : null);
         flow.setEarNo(earNo);
+        flow.setPlotId(plotId);
         flow.setOperatorId(userId);
         stockFlowMapper.insert(flow);
 
         return receive.getId();
+    }
+
+    @Override
+    public VegPurchaseTraceVo getPurchaseTracePlots(Long productId) {
+        ProductInfo product = requirePurchaseProduct(productId);
+        boolean enabled = vegReceiveMapper.countPurchaseTraceConfig(product.getId()) > 0;
+        VegPurchaseTraceVo vo = new VegPurchaseTraceVo();
+        vo.setEnabled(enabled);
+        vo.setPlots(enabled ? vegReceiveMapper.selectPurchaseTracePlots(product.getId()) : List.of());
+        return vo;
     }
 
     @Override
@@ -662,18 +684,62 @@ public class VegReceiveServiceImpl implements IVegReceiveService {
     }
 
     /**
-     * product 维度无库存行时 INSERT 新行（外购果蔬首次入某库位，照 PackingFlowServiceImpl 建账范式）。
+     * 外购溯源码（地块）写入前校验（row101）：没选直接放行；选了则不能同时填耳号，且地块必须在候选里。
+     *
+     * <p>候选查询本身带「支持外购的果蔬产品 + 已配置原材料」条件，乱传产品或地块一次挡住。</p>
+     */
+    private void requirePurchaseTracePlot(Long productId, Long plotId, String earNo) {
+        if (plotId == null) {
+            return;
+        }
+        if (earNo != null) {
+            throw new ServiceException("猪只耳号和果蔬溯源码不能同时填写", 400);
+        }
+        boolean candidate = vegReceiveMapper.selectPurchaseTracePlots(productId).stream()
+            .anyMatch(p -> plotId.equals(p.getPlotId()));
+        if (!candidate) {
+            throw new ServiceException("所选地块不在近30天出库地块里，请重新选择", 400);
+        }
+    }
+
+    /**
+     * 外购货进 {@code (库位, 产品, 地块)} 库存篮：有篮按主键累加一条，没有就新建（row101）。
+     *
+     * <p>同一 {@code (库位, 地块, 产品)} 现网常有多篮，只能取一条按主键加；用
+     * {@code VegReceiveMapper#addStockByPlotLocation} 会每篮各加一遍、库存虚增。
+     * {@code source_biz_id IS NULL}：不并进某条种植记录名下的采摘篮（那些篮参与毛菜处理）。</p>
+     */
+    private void addPurchaseStockToPlotBasket(Long locationId, ProductInfo product, Long plotId,
+                                              BigDecimal weight, Long userId) {
+        LocationStock basket = locationStockMapper.selectOne(new LambdaQueryWrapper<LocationStock>()
+            .eq(LocationStock::getLocationId, locationId)
+            .eq(LocationStock::getProductId, product.getId())
+            .eq(LocationStock::getPlotId, plotId)
+            .isNull(LocationStock::getEarNo)
+            .isNull(LocationStock::getWhiteBarNo)
+            .isNull(LocationStock::getSourceBizId)
+            .eq(LocationStock::getThirdPhase, 0)
+            .orderByAsc(LocationStock::getId)
+            .last("LIMIT 1"));
+        if (basket == null || locationStockMapper.addStockById(basket.getId(), weight, userId) == 0) {
+            insertProductStockRow(locationId, product, weight, userId, null, plotId);
+        }
+    }
+
+    /**
+     * 外购收货无可累加的库存行时 INSERT 新行（照 PackingFlowServiceImpl 建账范式）。
      */
     private void insertProductStockRow(Long locationId, ProductInfo product,
-                                       BigDecimal stockQty, Long userId, String earNo) {
+                                       BigDecimal stockQty, Long userId, String earNo, Long plotId) {
         LocationStock stock = new LocationStock();
         stock.setLocationId(locationId);
         stock.setProductId(product.getId());
         stock.setProductName(product.getProductName());
         stock.setProductStock(stockQty);
         stock.setProductUnit(product.getProductUnit());
-        // row132：耳号非空 = 建耳号篮（新篮子）；为空 = 建通用篮，与旧行为一致
+        // row132：耳号非空 = 建耳号篮；row101：地块非空 = 建「产品+地块」篮；都为空 = 建通用篮
         stock.setEarNo(earNo);
+        stock.setPlotId(plotId);
         stock.setIsEnd(0);
         stock.setOperatorId(userId);
         locationStockMapper.insert(stock);

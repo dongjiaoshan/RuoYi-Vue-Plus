@@ -11,10 +11,12 @@ import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.djs.warehouse.product.domain.ProductInfo;
+import org.dromara.djs.warehouse.product.domain.ProductOutsourceTrace;
 import org.dromara.djs.warehouse.product.domain.bo.ProductInfoBo;
 import org.dromara.djs.warehouse.product.domain.query.ProductInfoQuery;
 import org.dromara.djs.warehouse.product.domain.vo.ProductInfoVo;
 import org.dromara.djs.warehouse.product.mapper.ProductInfoMapper;
+import org.dromara.djs.warehouse.product.mapper.ProductOutsourceTraceMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
@@ -29,6 +31,7 @@ import org.mockito.quality.Strictness;
 import org.springframework.dao.DuplicateKeyException;
 
 import java.math.BigDecimal;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,6 +54,8 @@ import static org.mockito.Mockito.when;
  *   <li>重复编码 DuplicateKeyException → product.code_duplicate</li>
  *   <li>删除：有库存 → error / 被原材料引用 → error / happy</li>
  *   <li>分页 happy</li>
+ *   <li>外购追溯码配置（V7 row100）：写入去重 / 不符合条件时清空 / null 保留、[] 清空 / 非果蔬原料拒绝 /
+ *       删产品清配置 / 详情回填</li>
  * </ul>
  *
  * @author djs
@@ -90,6 +95,9 @@ class ProductInfoServiceImplTest {
     @Mock
     private org.dromara.djs.warehouse.product.service.IProductDisplayNameResolver displayNameResolver;
 
+    @Mock
+    private ProductOutsourceTraceMapper outsourceTraceMapper;
+
     private TestableProductInfoServiceImpl service;
 
     /**
@@ -104,9 +112,11 @@ class ProductInfoServiceImplTest {
                                        org.dromara.djs.common.encoder.IBizCodeGenerator bizCodeGenerator,
                                        org.dromara.djs.warehouse.check.service.IStockCheckService stockCheckService,
                                        org.dromara.djs.common.supplier.mapper.SupplierMapper supplierMapper,
-                                       org.dromara.djs.warehouse.product.service.IProductDisplayNameResolver displayNameResolver) {
+                                       org.dromara.djs.warehouse.product.service.IProductDisplayNameResolver displayNameResolver,
+                                       ProductOutsourceTraceMapper outsourceTraceMapper) {
             super(baseMapper, imageUrlResolver,
-                locationInfoMapper, stockFlowMapper, locationStockMapper, bizCodeGenerator, stockCheckService, supplierMapper, displayNameResolver);
+                locationInfoMapper, stockFlowMapper, locationStockMapper, bizCodeGenerator, stockCheckService, supplierMapper,
+                displayNameResolver, outsourceTraceMapper);
         }
 
         @Override
@@ -155,7 +165,8 @@ class ProductInfoServiceImplTest {
     @BeforeEach
     void setup() {
         service = new TestableProductInfoServiceImpl(productInfoMapper, imageUrlResolver,
-            locationInfoMapper, stockFlowMapper, locationStockMapper, bizCodeGenerator, stockCheckService, supplierMapper, displayNameResolver);
+            locationInfoMapper, stockFlowMapper, locationStockMapper, bizCodeGenerator, stockCheckService, supplierMapper,
+            displayNameResolver, outsourceTraceMapper);
     }
 
     private ProductInfoBo selfBo() {
@@ -745,5 +756,211 @@ class ProductInfoServiceImplTest {
         // getSqlSegment() 才会把占位符实参灌进 paramNameValuePairs，先取 SQL 再看参数
         assertThat(w.getSqlSegment()).contains("id <>");
         assertThat(w.getParamNameValuePairs().values()).contains(30001L);
+    }
+
+    // ---------- 外购追溯码配置（V7 row100） ----------
+
+    /** 支持外购的果蔬原材料产品（可配追溯码配置的那种）。 */
+    private ProductInfoBo outsourceVegBo(Long... materialIds) {
+        ProductInfoBo bo = new ProductInfoBo();
+        bo.setProductId("OUT-VEG-1");
+        bo.setProductName("红薯丝");
+        bo.setProductType(1);
+        bo.setProductAttr(2);
+        bo.setProductUnit("kg");
+        bo.setBelongType("vegetable");
+        bo.setIsBuyOut(1);
+        bo.setOutsourceTraceMaterialIds(materialIds == null ? null : Arrays.asList(materialIds));
+        return bo;
+    }
+
+    private static ProductInfo vegMaterial(Long id, String name) {
+        ProductInfo p = new ProductInfo();
+        p.setId(id);
+        p.setProductName(name);
+        p.setProductType(1);
+        p.setProductAttr(2);
+        p.setBelongType("vegetable");
+        return p;
+    }
+
+    /** 库里已存在的「支持外购果蔬」产品（编辑用）。 */
+    private ProductInfo stubExistingOutsourceVeg() {
+        ProductInfo exists = vegMaterial(40001L, "红薯丝");
+        exists.setProductId("OUT-VEG-1");
+        exists.setIsBuyOut(1);
+        when(productInfoMapper.selectById(40001L)).thenReturn(exists);
+        when(productInfoMapper.updateById(any(ProductInfo.class))).thenReturn(1);
+        return exists;
+    }
+
+    private ProductInfoBo updateBo(Long... materialIds) {
+        ProductInfoBo bo = outsourceVegBo(materialIds);
+        bo.setId(40001L);
+        return bo;
+    }
+
+    @Test
+    @DisplayName("追溯配置·新增：写入关联行，重复的原料去重、空值丢弃")
+    void testOutsourceTrace_InsertWritesDistinctRows() {
+        when(productInfoMapper.insert(any(ProductInfo.class))).thenAnswer(inv -> {
+            ((ProductInfo) inv.getArgument(0)).setId(40001L);
+            return 1;
+        });
+        when(productInfoMapper.selectByIds(List.of(50001L, 50002L)))
+            .thenReturn(List.of(vegMaterial(50001L, "红薯"), vegMaterial(50002L, "紫薯")));
+
+        service.insertByBo(outsourceVegBo(50001L, 50002L, 50001L, null));
+
+        ArgumentCaptor<ProductOutsourceTrace> row = ArgumentCaptor.forClass(ProductOutsourceTrace.class);
+        verify(outsourceTraceMapper, times(2)).insert(row.capture());
+        assertThat(row.getAllValues()).extracting(ProductOutsourceTrace::getProductId)
+            .containsExactly(40001L, 40001L);
+        assertThat(row.getAllValues()).extracting(ProductOutsourceTrace::getMaterialProductId)
+            .containsExactly(50001L, 50002L);
+    }
+
+    @Test
+    @DisplayName("追溯配置·新增：没开支持外购时忽略传来的列表，不写关联行")
+    void testOutsourceTrace_InsertIgnoredWhenNotEligible() {
+        when(productInfoMapper.insert(any(ProductInfo.class))).thenReturn(1);
+        ProductInfoBo bo = outsourceVegBo(50001L);
+        bo.setIsBuyOut(0);
+
+        service.insertByBo(bo);
+
+        verify(outsourceTraceMapper, never()).insert(any(ProductOutsourceTrace.class));
+        verify(productInfoMapper, never()).selectByIds(any());
+    }
+
+    @Test
+    @DisplayName("追溯配置·编辑：关掉支持外购 → 清空，传来的列表也不写")
+    void testOutsourceTrace_UpdateClearsWhenBuyOutOff() {
+        stubExistingOutsourceVeg();
+        ProductInfoBo bo = updateBo(50001L);
+        bo.setIsBuyOut(0);
+
+        service.updateByBo(bo);
+
+        verify(outsourceTraceMapper).softDeleteByProduct(eq(40001L), any());
+        verify(outsourceTraceMapper, never()).insert(any(ProductOutsourceTrace.class));
+    }
+
+    @Test
+    @DisplayName("追溯配置·编辑：类别改成非果蔬 → 清空（没传支持外购时沿用旧值）")
+    void testOutsourceTrace_UpdateClearsWhenBelongTypeChanges() {
+        stubExistingOutsourceVeg();
+        ProductInfoBo bo = updateBo(50001L);
+        bo.setIsBuyOut(null);
+        bo.setBelongType("dry_good");
+
+        service.updateByBo(bo);
+
+        verify(outsourceTraceMapper).softDeleteByProduct(eq(40001L), any());
+        verify(outsourceTraceMapper, never()).insert(any(ProductOutsourceTrace.class));
+    }
+
+    @Test
+    @DisplayName("追溯配置·编辑：列表传 null 保留现状（支持外购沿用旧值时同样保留）")
+    void testOutsourceTrace_UpdateNullKeeps() {
+        stubExistingOutsourceVeg();
+        ProductInfoBo bo = updateBo((Long[]) null);
+        bo.setIsBuyOut(null);
+
+        service.updateByBo(bo);
+
+        verify(outsourceTraceMapper, never()).softDeleteByProduct(any(), any());
+        verify(outsourceTraceMapper, never()).insert(any(ProductOutsourceTrace.class));
+    }
+
+    @Test
+    @DisplayName("追溯配置·编辑：列表传 [] 清空")
+    void testOutsourceTrace_UpdateEmptyClears() {
+        stubExistingOutsourceVeg();
+
+        service.updateByBo(updateBo());
+
+        verify(outsourceTraceMapper).softDeleteByProduct(eq(40001L), any());
+        verify(outsourceTraceMapper, never()).insert(any(ProductOutsourceTrace.class));
+    }
+
+    @Test
+    @DisplayName("追溯配置·编辑：列表非空 → 先软删旧行再整体写入")
+    void testOutsourceTrace_UpdateReplaces() {
+        stubExistingOutsourceVeg();
+        when(productInfoMapper.selectByIds(List.of(50002L))).thenReturn(List.of(vegMaterial(50002L, "紫薯")));
+
+        service.updateByBo(updateBo(50002L));
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(outsourceTraceMapper);
+        order.verify(outsourceTraceMapper).softDeleteByProduct(eq(40001L), any());
+        ArgumentCaptor<ProductOutsourceTrace> row = ArgumentCaptor.forClass(ProductOutsourceTrace.class);
+        order.verify(outsourceTraceMapper).insert(row.capture());
+        assertThat(row.getValue().getMaterialProductId()).isEqualTo(50002L);
+    }
+
+    @Test
+    @DisplayName("追溯配置·非果蔬原料（成品 / 猪肉 / 外购商品 / 已删）被拒，主表和配置都不写")
+    void testOutsourceTrace_RejectsNonVegRawMaterial() {
+        stubExistingOutsourceVeg();
+        ProductInfo finished = vegMaterial(50001L, "红薯礼包");
+        finished.setProductAttr(1);
+        ProductInfo pork = vegMaterial(50001L, "五花肉");
+        pork.setBelongType("pork");
+        ProductInfo purchased = vegMaterial(50001L, "种子");
+        purchased.setProductType(2);
+        // 最后一组空 list = 已删 / 不存在（selectByIds 查不到）
+        for (List<ProductInfo> found : List.of(List.of(finished), List.of(pork), List.of(purchased),
+            List.<ProductInfo>of())) {
+            when(productInfoMapper.selectByIds(List.of(50001L))).thenReturn(found);
+
+            assertThatThrownBy(() -> service.updateByBo(updateBo(50001L)))
+                .isInstanceOf(ServiceException.class)
+                .hasMessageContaining("果蔬类原材料");
+        }
+        assertThatThrownBy(() -> service.insertByBo(outsourceVegBo(50001L)))
+            .isInstanceOf(ServiceException.class);
+
+        verify(productInfoMapper, never()).updateById(any(ProductInfo.class));
+        verify(productInfoMapper, never()).insert(any(ProductInfo.class));
+        verify(outsourceTraceMapper, never()).softDeleteByProduct(any(), any());
+        verify(outsourceTraceMapper, never()).insert(any(ProductOutsourceTrace.class));
+    }
+
+    @Test
+    @DisplayName("追溯配置·删产品同时清掉它的配置")
+    void testOutsourceTrace_DeleteProductClearsConfig() {
+        when(productInfoMapper.update(any(), any())).thenReturn(1);
+
+        service.deleteWithValidByIds(List.of(30001L, 30002L));
+
+        verify(outsourceTraceMapper).softDeleteByProduct(eq(30001L), any());
+        verify(outsourceTraceMapper).softDeleteByProduct(eq(30002L), any());
+    }
+
+    @Test
+    @DisplayName("追溯配置·删除校验不过（还有库存）时配置不动")
+    void testOutsourceTrace_DeleteRejectedKeepsConfig() {
+        when(productInfoMapper.countActiveStockByProduct(30001L)).thenReturn(1L);
+
+        assertThatThrownBy(() -> service.deleteWithValidByIds(List.of(30001L)))
+            .isInstanceOf(ServiceException.class);
+
+        verify(outsourceTraceMapper, never()).softDeleteByProduct(any(), any());
+    }
+
+    @Test
+    @DisplayName("追溯配置·详情回填有效原料的 ID 和名称，顺序一一对应")
+    void testOutsourceTrace_QueryByIdFills() {
+        ProductInfoVo vo = new ProductInfoVo();
+        vo.setId(40001L);
+        when(productInfoMapper.selectVoById(40001L)).thenReturn(vo);
+        when(outsourceTraceMapper.selectValidMaterials(40001L))
+            .thenReturn(List.of(vegMaterial(50002L, "紫薯"), vegMaterial(50001L, "红薯")));
+
+        ProductInfoVo result = service.queryById(40001L);
+
+        assertThat(result.getOutsourceTraceMaterialIds()).containsExactly(50002L, 50001L);
+        assertThat(result.getOutsourceTraceMaterialNames()).containsExactly("紫薯", "红薯");
     }
 }
