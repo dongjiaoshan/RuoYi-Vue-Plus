@@ -90,6 +90,9 @@ public class WarehouseIndicatorExportProvider implements IndicatorExportProvider
             produced.stream().filter(row -> within(row.day(), period)).forEach(row -> products.add(row.productId()));
             values.put("x.producedSkuCount", products.size());
             putRawMaterial(values, days.subMap(period.start(), true, period.end(), true));
+            if (query.granularity() == ExportGranularity.DAY) {
+                putDailyRates(values, days.get(period.start()));
+            }
             rows.add(new IndicatorExportRow(period.label(), null, values));
         }
         return rows;
@@ -118,6 +121,25 @@ public class WarehouseIndicatorExportProvider implements IndicatorExportProvider
         values.put("x.rawReturnWeight", back);
         values.put("x.rawReturnRate", pick.signum() == 0 ? BigDecimal.ZERO.setScale(2)
             : back.multiply(BigDecimal.valueOf(100)).divide(pick, 2, RoundingMode.HALF_UP));
+    }
+
+    /**
+     * D-0238：规格合格率、打包损耗率的日度值，与月度同一公式：合格件 ÷ 设了标准重的件数；
+     * （领用 − 退回 − 打包耗料）÷（领用 − 退回）。分母为 0 时留空。
+     */
+    static void putDailyRates(Map<String, Object> values, WarehouseIndicatorRecordVo day) {
+        if (day == null) {
+            return;
+        }
+        Integer standard = day.getVegStandardPortionCount();
+        values.put("x.day.vegSpecQualifiedRate", standard == null || standard == 0 || day.getVegSpecQualifiedCount() == null ? null
+            : BigDecimal.valueOf(day.getVegSpecQualifiedCount() * 100L).divide(BigDecimal.valueOf(standard), 2, RoundingMode.HALF_UP));
+        BigDecimal netPickup = zero(day.getProdPickWeight()).subtract(zero(day.getVegProdReturnWeight()));
+        BigDecimal packLoss = netPickup.subtract(zero(day.getVegPackUsageWeight()));
+        values.put("x.day.netPickupWeight", netPickup);
+        values.put("x.day.packLossWeight", packLoss);
+        values.put("x.day.vegPackLossRate", netPickup.signum() == 0 ? null
+            : packLoss.multiply(BigDecimal.valueOf(100)).divide(netPickup, 2, RoundingMode.HALF_UP));
     }
 
     private static boolean within(LocalDate day, Period period) {

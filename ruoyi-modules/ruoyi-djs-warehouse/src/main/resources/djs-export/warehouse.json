@@ -618,6 +618,28 @@
    "caliber": "同批：当年损坏份数（按生产日）÷ 当年生产份数"
   },
   {
+   "name": "果蔬生产规格合格率",
+   "unit": "%",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.day.vegSpecQualifiedRate",
+   "num": "vegSpecQualifiedCount",
+   "den": "vegStandardPortionCount",
+   "factor": 100,
+   "caliber": "按当日计算，与月度第 46 行同一算法、区间取当天（D-0238）；当天没有这类业务时为空，比率不要跨日平均，月值请按月导出。月度口径：当月合格件（第 19 行）÷ 当月生产件；没设标准重的排除"
+  },
+  {
+   "name": "果蔬产品打包损耗率",
+   "unit": "%",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.day.vegPackLossRate",
+   "num": "x.day.packLossWeight",
+   "den": "x.day.netPickupWeight",
+   "factor": 100,
+   "caliber": "按当日计算，与月度第 38 行同一算法、区间取当天（D-0238）；当天没有这类业务时为空，比率不要跨日平均，月值请按月导出。月度口径：损耗重量 ÷ (领用 − 退回)：领用 100、退 10、打包用 80 → 10 ÷ 90 = 11.11%"
+  },
+  {
    "name": "白条需求扇数",
    "unit": "扇",
    "row": null,

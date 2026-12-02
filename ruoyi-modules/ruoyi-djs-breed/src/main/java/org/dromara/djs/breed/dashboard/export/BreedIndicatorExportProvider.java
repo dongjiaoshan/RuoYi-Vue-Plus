@@ -80,6 +80,9 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
             }
             addExtras(values, days.subMap(period.start(), true, period.end(), true), structure.floorEntry(period.end()),
                 period, query.granularity() == ExportGranularity.DAY);
+            if (query.granularity() == ExportGranularity.DAY) {
+                BreedDailyRatios.put(values, days.get(period.start()));
+            }
             rows.add(new IndicatorExportRow(period.label(), null, values));
         }
         return rows;
@@ -90,6 +93,8 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
         return List.of(
             "存栏结构（母猪状态、胎次、怀孕天数、后备周龄、育肥与仔猪日龄）和总存栏按每天收盘的猪只记录计算，2026-07-05 之前没有记录，显示为空；月、年取期末那天。",
             "疫苗、保健、治疗头次依赖用药登记；没有登记的日子为 0。",
+            "断奶称重目前全部是默认的 5 kg（小程序断奶页按字典默认值带出，未实际称重），断奶均重、进栏均重不反映真实重量。",
+            "按日导出的健仔、胎次、怀孕天数、断配间隔、分娩率等与月表用同一计算，只是区间取当天；当天没有这类业务时为空。比率不要跨日平均，月值请按月导出。",
             "饲料消耗量只含走「领用 → 饲喂」登记的饲料；未登记的配合料、精料不在其中。",
             "出栏猪多为系统上线前就在场的猪，没有断奶记录，日增重、净增重暂时算不出。");
     }

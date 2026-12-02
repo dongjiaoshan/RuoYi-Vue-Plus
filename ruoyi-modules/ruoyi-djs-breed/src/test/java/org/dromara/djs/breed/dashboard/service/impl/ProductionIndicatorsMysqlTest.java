@@ -137,7 +137,8 @@ class ProductionIndicatorsMysqlTest {
             "V202609301400__BRD-STAT-V12-daily-indicators.sql",
             "V202609301500__BRD-STAT-V12-monthly-indicators.sql",
             "V202609301600__BRD-STAT-V12-annual-indicators.sql",
-            "V202610011200__BRD-STAT-EXPORT-stock-structure.sql")) {
+            "V202610011200__BRD-STAT-EXPORT-stock-structure.sql",
+            "V202610011230__BRD-STAT-EXPORT-daily-breeding.sql")) {
             Path sql = Path.of("../../ruoyi-admin/src/main/resources/db/migration", migration);
             for (String statement : Files.readString(sql).split(";")) {
                 if (!statement.isBlank()) {

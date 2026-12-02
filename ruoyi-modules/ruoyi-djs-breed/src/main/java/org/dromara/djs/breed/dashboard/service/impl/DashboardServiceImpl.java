@@ -1472,6 +1472,7 @@ public class DashboardServiceImpl implements IDashboardService {
         int backfatCnt = mapInt(backfat, "backfatCnt");
         r.setMarketingPigCount(marketingCount);
         r.setMarketingWeight(scale3(marketingWeight));
+        fillDailyMonthlyEquivalents(r, tenantId, statDate, dtFrom, dtTo, marketing);
         r.setAvgMarketingWeight(scale3(divide(marketingWeight, marketingCount)));
         r.setAvgBackfatThickness(scale3(divide(backfatSum, backfatCnt)));
 
@@ -1533,6 +1534,44 @@ public class DashboardServiceImpl implements IDashboardService {
             farmIndicatorRecordMapper.updateById(r);
         }
         farmIndicatorRecordMapper.updateBeginningStock(tenantId, dayTo, r.getEndProductionSowCount(), r.getEndFatteningCount());
+    }
+
+    /**
+     * D-0238：看板按日要的月度指标，用与月表完全相同的计算函数、区间取当天，落日度基数。
+     * 计数类各日之和等于月表；按母猪去重的（重复配种）日内去重，比率与均值由导出按当日基数相除。
+     */
+    private void fillDailyMonthlyEquivalents(FarmIndicatorRecord r, String tenantId, LocalDate day,
+                                             LocalDateTime from, LocalDateTime to,
+                                             ProductionIndicatorCalculator.Marketing marketing) {
+        r.setRepeatBreedingSowCount(productionIndicators.repeatBreedingCount(tenantId, from, to));
+        var first = productionIndicators.firstBreedingMeasures(tenantId, from, to);
+        r.setEntryFirstBreedDaysSum(mapInt(first, "entryDays"));
+        r.setEntryFirstBreedValidCount(mapInt(first, "entryCount"));
+        r.setReserveFirstBreedAgeDaysSum(mapInt(first, "reserveAge"));
+        r.setReserveFirstBreedAgeValidCount(mapInt(first, "reserveAgeCount"));
+        Map<String, Object> weanMate = aggregateQueryMapper.sumWeanMateIntervalRange(tenantId, from, to);
+        r.setWeanBreedDaysSum(mapInt(weanMate, "totalDays"));
+        r.setWeanBreedValidCount(mapInt(weanMate, "totalCount"));
+        var farrow = productionIndicators.farrowMeasures(tenantId, from, to, false);
+        r.setFarrowParitySum(mapInt(farrow, "paritySum"));
+        r.setFarrowParityValidCount(mapInt(farrow, "parityCount"));
+        r.setSmallLiveBornLitterCount(mapInt(farrow, "smallLitters"));
+        r.setHealthyBornCount(nullableInt(farrow, "healthy"));
+        r.setHealthyBornTotalCount(mapInt(farrow, "healthyTotal"));
+        r.setGestationDaysSum(mapInt(farrow, "gestationDays"));
+        r.setGestationValidCount(mapInt(farrow, "gestationCount"));
+        r.setMarketingAgeDaysSum(marketing.age().days());
+        r.setMarketingAgeValidCount(marketing.age().count());
+        var terminals = productionIndicators.annualTerminals(tenantId, from, to);
+        r.setProductionSowDeathCount(terminals.sowDeaths());
+        r.setProductionSowCullCount(terminals.sowCulls());
+        var medicine = productionIndicators.medicineTimes(tenantId, from, to, false);
+        r.setVaccinePigTimes(mapInt(medicine, "vaccine"));
+        r.setHealthPigTimes(mapInt(medicine, "health"));
+        r.setTreatmentPigTimes(mapInt(medicine, "treatment"));
+        Map<String, Object> farrowRate = farrowingRateMapper.selectFarrowRate(tenantId, day, day.plusDays(1), day);
+        r.setMateLitterCount(mapInt(farrowRate, FarrowingRateMapper.K_DENOM));
+        r.setCohortFarrowCount(mapInt(farrowRate, FarrowingRateMapper.K_NUMER));
     }
 
     private void fillDailyProductionIndicators(FarmIndicatorRecord row, String tenantId,

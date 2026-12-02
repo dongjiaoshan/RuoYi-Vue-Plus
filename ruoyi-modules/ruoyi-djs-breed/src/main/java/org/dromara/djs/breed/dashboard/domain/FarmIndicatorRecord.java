@@ -267,4 +267,75 @@ public class FarmIndicatorRecord extends TenantEntity {
     private String delFlag;
     /** 软删唯一标识。 */
     private Long delUnique;
+
+    // ---- D-0238 日度基数（与月表同一计算，区间取当天） ----
+    /** 当日重复配种母猪数。 */
+    private Integer repeatBreedingSowCount;
+
+    /** 进场至首配天数合计。 */
+    private Integer entryFirstBreedDaysSum;
+
+    /** 进场至首配有效头数。 */
+    private Integer entryFirstBreedValidCount;
+
+    /** 后备初配日龄合计。 */
+    private Integer reserveFirstBreedAgeDaysSum;
+
+    /** 后备初配日龄有效头数。 */
+    private Integer reserveFirstBreedAgeValidCount;
+
+    /** 断配天数合计。 */
+    private Integer weanBreedDaysSum;
+
+    /** 断配有效头数。 */
+    private Integer weanBreedValidCount;
+
+    /** 分娩胎次合计。 */
+    private Integer farrowParitySum;
+
+    /** 分娩胎次有效窝数。 */
+    private Integer farrowParityValidCount;
+
+    /** 活仔数不超过7的窝数。 */
+    private Integer smallLiveBornLitterCount;
+
+    /** 健仔数（无健仔记录为 null）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer healthyBornCount;
+
+    /** 有健仔记录的分娩单总产仔数。 */
+    private Integer healthyBornTotalCount;
+
+    /** 怀孕天数合计。 */
+    private Integer gestationDaysSum;
+
+    /** 怀孕天数有效窝数。 */
+    private Integer gestationValidCount;
+
+    /** 出栏育肥猪日龄合计。 */
+    private Integer marketingAgeDaysSum;
+
+    /** 出栏育肥猪日龄有效头数。 */
+    private Integer marketingAgeValidCount;
+
+    /** 死亡的生产母猪数。 */
+    private Integer productionSowDeathCount;
+
+    /** 淘汰的生产母猪数。 */
+    private Integer productionSowCullCount;
+
+    /** 疫苗头次。 */
+    private Integer vaccinePigTimes;
+
+    /** 保健头次。 */
+    private Integer healthPigTimes;
+
+    /** 治疗头次。 */
+    private Integer treatmentPigTimes;
+
+    /** 到预产期的配种批次数（分娩率分母）。 */
+    private Integer mateLitterCount;
+
+    /** 其中按期分娩的批次数（分娩率分子）。 */
+    private Integer cohortFarrowCount;
 }
