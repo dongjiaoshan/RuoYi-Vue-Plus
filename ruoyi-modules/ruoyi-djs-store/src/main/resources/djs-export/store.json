@@ -260,8 +260,8 @@
    "row": 26,
    "granularity": "MONTH",
    "field": "vegDamageRate",
-   "num": "vegDamagePortionCount",
-   "den": "vegDamageReceivedPortionCount",
+   "num": "vegDamageReceivedPortionCount",
+   "den": "vegReceivedPortionCount",
    "factor": 100,
    "caliber": "第 23 行 ÷ 第 16 行（份）"
   },
@@ -403,8 +403,8 @@
    "row": 39,
    "granularity": "YEAR",
    "field": "vegDamageRate",
-   "num": "vegDamagePortionCount",
-   "den": "vegDamageReceivedPortionCount",
+   "num": "vegDamageReceivedPortionCount",
+   "den": "vegReceivedPortionCount",
    "factor": 100,
    "caliber": "年损坏份数 ÷ 年接收份数（同批）"
   },
