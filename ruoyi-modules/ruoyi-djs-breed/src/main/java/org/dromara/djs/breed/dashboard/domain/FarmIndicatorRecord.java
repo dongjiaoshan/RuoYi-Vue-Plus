@@ -235,6 +235,13 @@ public class FarmIndicatorRecord extends TenantEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer farrowWeakCulledCount;
 
+    /** 分娩留养弱仔数（弱仔留养公 + 母，按分娩日）。 */
+    private Integer farrowWeakRaisedCount;
+
+    /** 日末总存栏（当日收盘快照全部在场猪只，缺快照为 null）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer totalStockCount;
+
     /** 有效断奶仔猪日龄合计（天）。 */
     private Integer weanAgeDaysSum;
 

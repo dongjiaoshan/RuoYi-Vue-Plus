@@ -22,6 +22,7 @@ public interface ProductionIndicatorMapper {
                CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(mummy_born) END AS mummyBorn,
                CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(deformed_born) END AS deformedBorn,
                CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(weak_culled) END AS weakCulled,
+               COALESCE(SUM(COALESCE(weak_raised_male, 0) + COALESCE(weak_raised_female, 0)), 0) AS weakRaised,
                COUNT(DISTINCT DATE(farrow_date), pig_id) AS farrowSows,
                COUNT(DISTINCT CASE WHEN parity = 1 THEN pig_id END) AS firstParity
           FROM t_farm_pig_farrow
@@ -141,12 +142,8 @@ public interface ProductionIndicatorMapper {
     List<WeaningBatchRow> weaningBatches(@Param("tenantId") String tenantId, @Param("farrowIds") Collection<Long> farrowIds,
                                          @Param("asOf") LocalDateTime asOf);
 
-    /**
-     * 场内留种以及可直接关联的外引按猪 ID。历史外引有首耳号时，按入场日和批次连续耳号范围核对。
-     * 比较初始 INTRO 耳号可兼容后续改耳号。仍未关联的后备母猪以逐头进入 HB 的 INTRO 流水
-     * 和猪档引种类型匹配旧单，按租户、入场日、引种类型汇总后以旧单总头数封顶。
-     */
-    @Select("""
+    /** 日末后备母猪存栏的识别与旧引种单匹配，计数与周龄分布共用。 */
+    String INTRODUCED_RESERVE_CTE = """
         WITH reserves AS (
             SELECT s.tenant_id, s.pig_id, p.introduce_type, origin.intro_date,
                    COALESCE(origin.intro_date, p.introduce_date) AS match_date,
@@ -168,7 +165,7 @@ public interface ProductionIndicatorMapper {
                     AND b.breeding_date < DATE_ADD(#{day}, INTERVAL 1 DAY)
                )
         ), matches AS (
-            SELECT r.tenant_id, r.intro_date, r.introduce_type, EXISTS (
+            SELECT r.tenant_id, r.intro_date, r.match_date, r.introduce_type, EXISTS (
                 SELECT 1 FROM t_farm_pig_introduce i
                  WHERE i.tenant_id = r.tenant_id AND i.del_flag = '0' AND i.introduce_date <= #{day}
                    AND i.introduce_type IN ('internal', 'external')
@@ -200,6 +197,14 @@ public interface ProductionIndicatorMapper {
                AND (i.pig_sex = 'F' OR i.pig_sex IS NULL)
              GROUP BY i.tenant_id, i.introduce_date, i.introduce_type
         )
+        """;
+
+    /**
+     * 场内留种以及可直接关联的外引按猪 ID。历史外引有首耳号时，按入场日和批次连续耳号范围核对。
+     * 比较初始 INTRO 耳号可兼容后续改耳号。仍未关联的后备母猪以逐头进入 HB 的 INTRO 流水
+     * 和猪档引种类型匹配旧单，按租户、入场日、引种类型汇总后以旧单总头数封顶。
+     */
+    @Select(INTRODUCED_RESERVE_CTE + """
         SELECT (SELECT COUNT(*) FROM matches WHERE linked)
                + COALESCE(SUM(LEAST(u.candidate_count, i.order_count)), 0)
           FROM unmatched u
@@ -207,6 +212,23 @@ public interface ProductionIndicatorMapper {
                               AND i.introduce_type = u.introduce_type
         """)
     int countIntroducedReserve(String tenantId, LocalDate day);
+
+    /**
+     * 日末后备母猪按进入后备群日期的头数（与 {@link #countIntroducedReserve} 同一集合，Σ 头数相等）。
+     * 能关联到猪档的取逐头 INTRO 进 HB 日，缺则取猪档引种日期；旧单只按同日同方式封顶计数。
+     */
+    @Select(INTRODUCED_RESERVE_CTE + """
+        SELECT entry_date AS entryDate, CAST(SUM(head_count) AS SIGNED) AS headCount FROM (
+            SELECT match_date AS entry_date, COUNT(*) AS head_count FROM matches WHERE linked GROUP BY match_date
+            UNION ALL
+            SELECT u.intro_date, LEAST(u.candidate_count, i.order_count)
+              FROM unmatched u
+              JOIN legacy_orders i ON i.tenant_id = u.tenant_id AND i.introduce_date = u.intro_date
+                                  AND i.introduce_type = u.introduce_type
+        ) x GROUP BY entry_date
+        """)
+    List<ReserveEntry> introducedReserveEntries(String tenantId, LocalDate day);
+
 
     /** 毛菜间和仓库果蔬实称沿用 kg，仓库饲料物资按商品单位折算。 */
     @Select("""
@@ -320,7 +342,8 @@ public interface ProductionIndicatorMapper {
      * 已明确发生的转育肥优先使用日志类型。
      */
     @Select("""
-        SELECT s.pig_id AS pigId, s.pig_type AS pigType, p.pig_type AS currentPigType, p.wean_date AS weanDate
+        SELECT s.pig_id AS pigId, s.pig_type AS pigType, p.pig_type AS currentPigType, p.wean_date AS weanDate,
+               s.birth_date AS birthDate
           FROM t_farm_pig_snapshot s
           LEFT JOIN t_farm_pig_info p ON p.tenant_id = s.tenant_id AND p.id = s.pig_id
          WHERE s.tenant_id = #{tenantId} AND s.snap_date = #{day}
@@ -717,7 +740,9 @@ public interface ProductionIndicatorMapper {
     record WeaningBatchRow(Long hostFarrowId, Long birthFarrowId, Long detailId, int recordedCount,
                            LocalDateTime weaningDate) {}
 
-    record GroupMember(long pigId, String pigType, String currentPigType, LocalDate weanDate) {}
+    record GroupMember(long pigId, String pigType, String currentPigType, LocalDate weanDate, LocalDate birthDate) {}
+
+    record ReserveEntry(LocalDate entryDate, int headCount) {}
 
     record GroupChange(long id, long pigId, LocalDateTime changeTime, String oldStatus, String eventType, String newStatus,
                        String oldPigType, String newPigType, String currentPigType, LocalDate weanDate) {}

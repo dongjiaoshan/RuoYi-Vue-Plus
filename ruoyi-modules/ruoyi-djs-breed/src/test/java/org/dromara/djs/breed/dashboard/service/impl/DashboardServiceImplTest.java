@@ -24,6 +24,7 @@ import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.Marketin
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.WeanedLitter;
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.WeaningBatchRow;
 import org.dromara.djs.breed.dashboard.mapper.SowRecordMapper;
+import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper;
 import org.dromara.djs.breed.production.mapper.SowPerformanceMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -110,13 +111,17 @@ class DashboardServiceImplTest {
 
     private DashboardServiceImpl service;
 
+    @Mock
+    private StockStructureMapper stockStructureMapper;
+
     @BeforeEach
     void setup() {
         service = new DashboardServiceImpl(
             sowRecordMapper, monthlyProductionMapper, annualIndicatorMapper, aggregateQueryMapper,
             farmIndicatorRecordMapper, farrowingRateMapper, weaningAggregateSyncMapper,
             sowPerformanceMapper, productionCycleConfigService, fattenAgeStageService,
-            new ProductionIndicatorCalculator(productionIndicatorMapper));
+            new ProductionIndicatorCalculator(productionIndicatorMapper),
+            new StockStructureWriter(stockStructureMapper, productionIndicatorMapper));
     }
 
     @Test
@@ -479,10 +484,10 @@ class DashboardServiceImplTest {
         when(productionIndicatorMapper.countIntroducedReserve(anyString(), any())).thenReturn(1);
         List<GroupMember> endGroups = new ArrayList<>();
         for (int i = 1; i <= 30; i++) {
-            endGroups.add(new GroupMember(i, "fattening", "fattening", null));
+            endGroups.add(new GroupMember(i, "fattening", "fattening", null, null));
         }
         for (int i = 31; i <= 50; i++) {
-            endGroups.add(new GroupMember(i, "piglet", "piglet", null));
+            endGroups.add(new GroupMember(i, "piglet", "piglet", null, null));
         }
         when(productionIndicatorMapper.endGroupMembers(anyString(), any())).thenReturn(endGroups);
 
@@ -1203,7 +1208,7 @@ class DashboardServiceImplTest {
             .thenReturn(mapOfAll("returnHeat", 1, "emptySow", 2, "abortion", 2));
         when(productionIndicatorMapper.countFirstReserveBreeding(anyString(), any(), any())).thenReturn(2);
         when(productionIndicatorMapper.endGroupMembers(anyString(), eq(date)))
-            .thenReturn(List.of(new GroupMember(5, "sow", "sow", null)));
+            .thenReturn(List.of(new GroupMember(5, "sow", "sow", null, null)));
         when(productionIndicatorMapper.weanedLitters(anyString(), any(), any()))
             .thenReturn(List.of(new WeanedLitter(7, date.minusDays(21), date, 0)));
         when(productionIndicatorMapper.weaningBatches(anyString(), any(), any()))
@@ -1248,8 +1253,8 @@ class DashboardServiceImplTest {
         when(farmIndicatorRecordMapper.selectEndStockForUpdate(anyString(), eq(date.minusDays(1))))
             .thenReturn(previous);
         when(productionIndicatorMapper.endGroupMembers(anyString(), eq(date))).thenReturn(List.of(
-            new GroupMember(1, "fattening", "fattening", date),
-            new GroupMember(2, "fattening", "fattening", date.plusDays(1))));
+            new GroupMember(1, "fattening", "fattening", date, null),
+            new GroupMember(2, "fattening", "fattening", date.plusDays(1), null)));
         when(productionIndicatorMapper.individualWeanings(anyString(), eq(date)))
             .thenReturn(List.of(new IndividualWeaning(1, "fattening", date)));
         when(productionIndicatorMapper.weanedPigletMeasures(anyString(), any(), any()))

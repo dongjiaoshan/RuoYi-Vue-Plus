@@ -18,6 +18,7 @@ import org.dromara.djs.breed.dashboard.mapper.FarrowingRateMapper;
 import org.dromara.djs.breed.dashboard.mapper.MonthlyProductionMapper;
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper;
 import org.dromara.djs.breed.dashboard.mapper.SowRecordMapper;
+import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper;
 import org.dromara.djs.breed.dashboard.mapper.WeaningAggregateSyncMapper;
 import org.dromara.djs.breed.production.mapper.SowPerformanceMapper;
 import org.dromara.djs.breed.production.service.IFattenAgeStageService;
@@ -135,7 +136,8 @@ class ProductionIndicatorsMysqlTest {
         for (String migration : List.of("V202609300900__BRD-STAT-V11-production-indicators.sql",
             "V202609301400__BRD-STAT-V12-daily-indicators.sql",
             "V202609301500__BRD-STAT-V12-monthly-indicators.sql",
-            "V202609301600__BRD-STAT-V12-annual-indicators.sql")) {
+            "V202609301600__BRD-STAT-V12-annual-indicators.sql",
+            "V202610011200__BRD-STAT-EXPORT-stock-structure.sql")) {
             Path sql = Path.of("../../ruoyi-admin/src/main/resources/db/migration", migration);
             for (String statement : Files.readString(sql).split(";")) {
                 if (!statement.isBlank()) {
@@ -176,7 +178,8 @@ class ProductionIndicatorsMysqlTest {
         service = new DashboardServiceImpl(mock(SowRecordMapper.class), months, years, other, days,
             farrowingRate, mock(WeaningAggregateSyncMapper.class), mock(SowPerformanceMapper.class),
             mock(IProductionCycleConfigService.class), mock(IFattenAgeStageService.class),
-            new ProductionIndicatorCalculator(session.getMapper(ProductionIndicatorMapper.class)));
+            new ProductionIndicatorCalculator(session.getMapper(ProductionIndicatorMapper.class)),
+            new StockStructureWriter(mock(StockStructureMapper.class), session.getMapper(ProductionIndicatorMapper.class)));
     }
 
     @AfterEach

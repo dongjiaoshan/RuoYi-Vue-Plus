@@ -43,11 +43,13 @@ public interface PlantPlotSnapshotMapper {
         <script>
         INSERT INTO t_plant_plot_status_daily (
             id, tenant_id, snap_date, plot_id, zone_id, zone_enabled, plot_valid, plot_area,
-            is_idle, is_in_field, is_pending_rotation, is_overdue, in_field_crop_ids, create_time, update_time
+            is_idle, is_in_field, is_pending_rotation, is_overdue, in_field_crop_ids,
+            is_picking, picking_crop_ids, create_time, update_time
         ) VALUES
         <foreach collection="plots" item="p" separator=",">
             (#{p.id}, #{tenantId}, #{date}, #{p.plotId}, #{p.zoneId}, 1, 1, #{p.area},
-             #{p.idle}, #{p.inField}, #{p.pendingRotation}, #{p.overdue}, #{p.cropIds}, NOW(), NOW())
+             #{p.idle}, #{p.inField}, #{p.pendingRotation}, #{p.overdue}, #{p.cropIds},
+             #{p.picking}, #{p.pickingCropIds}, NOW(), NOW())
         </foreach>
         </script>
         """)
@@ -79,12 +81,38 @@ public interface PlantPlotSnapshotMapper {
     List<Totals> selectTotals(@Param("tenantId") String tenantId, @Param("from") LocalDate from,
                               @Param("to") LocalDate to);
 
+    /**
+     * 每日收工时可采摘（有采摘中茬）的地块面积、地块数与品种数。面积和地块按地块去重，
+     * 品种在当天范围内去重；与在田指标同一地块范围（启用片区内的有效地块）。
+     */
+    @Select("""
+        SELECT d.snap_date,
+               COALESCE(SUM(CASE WHEN p.is_picking = 1 AND COALESCE(c.position_no, 1) = 1
+                                 THEN p.plot_area ELSE 0 END), 0) AS picking_area,
+               COUNT(CASE WHEN p.is_picking = 1 AND COALESCE(c.position_no, 1) = 1 THEN 1 END) AS picking_plot_count,
+               COUNT(DISTINCT c.crop_id) AS picking_crop_count
+          FROM t_plant_plot_snapshot_day d
+          LEFT JOIN t_plant_plot_status_daily p ON p.tenant_id = d.tenant_id AND p.snap_date = d.snap_date
+               AND p.del_flag = '0' AND p.del_unique = 0 AND p.zone_enabled = 1 AND p.plot_valid = 1
+          LEFT JOIN JSON_TABLE(COALESCE(p.picking_crop_ids, JSON_ARRAY()), '$[*]'
+               COLUMNS (position_no FOR ORDINALITY, crop_id BIGINT PATH '$')) c ON TRUE
+         WHERE d.tenant_id = #{tenantId} AND d.del_flag = '0' AND d.del_unique = 0
+           AND d.snap_date BETWEEN #{from} AND #{to}
+         GROUP BY d.snap_date
+        """)
+    List<PickingTotals> selectPickingTotals(@Param("tenantId") String tenantId, @Param("from") LocalDate from,
+                                            @Param("to") LocalDate to);
+
     record CurrentPlotRow(long plotId, long zoneId, BigDecimal area, int plotStatus,
                           Long cropId, String harvestStatus, LocalDate lastHarvestDate) {
     }
 
     record CapturedPlot(long id, long plotId, long zoneId, BigDecimal area, boolean idle, boolean inField,
-                        boolean pendingRotation, boolean overdue, String cropIds) {
+                        boolean pendingRotation, boolean overdue, String cropIds,
+                        boolean picking, String pickingCropIds) {
+    }
+
+    record PickingTotals(LocalDate snapDate, BigDecimal pickingArea, int pickingPlotCount, int pickingCropCount) {
     }
 
     record Totals(LocalDate snapDate, int totalPlotCount, int idlePlotCount, BigDecimal idleArea,

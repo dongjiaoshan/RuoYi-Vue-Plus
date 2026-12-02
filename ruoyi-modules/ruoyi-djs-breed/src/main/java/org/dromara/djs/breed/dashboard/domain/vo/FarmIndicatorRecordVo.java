@@ -87,6 +87,12 @@ public class FarmIndicatorRecordVo implements Serializable {
     /** 分娩弱仔处死数。 */
     private Integer farrowWeakCulledCount;
 
+    /** 分娩留养弱仔数（弱仔留养公 + 母）。 */
+    private Integer farrowWeakRaisedCount;
+
+    /** 日末总存栏，缺快照为 null。 */
+    private Integer totalStockCount;
+
     /** 有效断奶仔猪日龄合计（天）。 */
     private Integer weanAgeDaysSum;
 

@@ -1,6 +1,8 @@
 package org.dromara.djs.breed.dashboard.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import org.dromara.djs.breed.dashboard.domain.StockStructureBuckets;
+import org.dromara.djs.breed.dashboard.domain.StockStructureBuckets.Dimension;
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper;
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.GroupChange;
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.GroupMember;
@@ -135,6 +137,8 @@ class ProductionIndicatorCalculator {
         Set<Long> newFattening = new HashSet<>();
         int endFattening = 0;
         int endPiglets = 0;
+        Map<String, Integer> fatteningAges = StockStructureBuckets.emptyCounts(Dimension.FATTENING_AGE);
+        Map<String, Integer> pigletAges = StockStructureBuckets.emptyCounts(Dimension.PIGLET_AGE);
         List<GroupMember> members = mapper.endGroupMembers(tenantId, day);
         List<GroupChange> changes = mapper.groupChanges(tenantId, from, to);
         Map<Long, IndividualWeaning> weanings = mapper.individualWeanings(tenantId, day).stream()
@@ -158,8 +162,10 @@ class ProductionIndicatorCalculator {
             } else if (FATTENING.equals(type)) {
                 fattening.add(member.pigId());
                 endFattening++;
+                fatteningAges.merge(StockStructureBuckets.fatteningAge(member.birthDate(), day), 1, Integer::sum);
             } else if (PIGLET.equals(type)) {
                 endPiglets++;
+                pigletAges.merge(StockStructureBuckets.pigletAge(member.birthDate(), day), 1, Integer::sum);
             }
         }
         for (GroupChange change : changes) {
@@ -186,7 +192,8 @@ class ProductionIndicatorCalculator {
                 newFattening.add(weaning.pigId());
             }
         }
-        return new DailyGroups(sows.size(), fattening.size(), endFattening, endPiglets, newFattening.size());
+        return new DailyGroups(sows.size(), fattening.size(), endFattening, endPiglets, newFattening.size(),
+            fatteningAges, pigletAges);
     }
 
     private static LocalDate effectiveWeanDate(Map<Long, IndividualWeaning> weanings, long pigId, LocalDate savedDate) {
@@ -434,7 +441,9 @@ class ProductionIndicatorCalculator {
     record Weaning(int count, int normalCount, int lactationDays, int validLactationCount, int birthLitterPiglets,
                    List<WeanedLitter> litters, Map<Long, LocalDate> lactationThrough) {}
 
-    record DailyGroups(int productionSowHeadDays, int fatteningHeadDays, int endFattening, int endPiglets, int newFattening) {}
+    /** 期末育肥、仔猪各自的日龄分档与 endFattening、endPiglets 同一集合。 */
+    record DailyGroups(int productionSowHeadDays, int fatteningHeadDays, int endFattening, int endPiglets, int newFattening,
+                       Map<String, Integer> fatteningAges, Map<String, Integer> pigletAges) {}
 
     record Marketing(int count, BigDecimal weight, AgeTotals age, BigDecimal netGain, int gainDays) {}
 }

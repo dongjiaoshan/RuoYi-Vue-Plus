@@ -112,6 +112,7 @@ public class DashboardServiceImpl implements IDashboardService {
     private final IProductionCycleConfigService productionCycleConfigService;
     private final IFattenAgeStageService fattenAgeStageService;
     private final ProductionIndicatorCalculator productionIndicators;
+    private final StockStructureWriter stockStructure;
 
     @Value("${djs.schedule.breed-aggregate-rebuild-days:60}")
     private int rebuildDays = 60;
@@ -1541,6 +1542,7 @@ public class DashboardServiceImpl implements IDashboardService {
         row.setFarrowMummyBornCount(nullableInt(farrow, "mummyBorn"));
         row.setFarrowDeformedBornCount(nullableInt(farrow, "deformedBorn"));
         row.setFarrowWeakCulledCount(nullableInt(farrow, "weakCulled"));
+        row.setFarrowWeakRaisedCount(mapInt(farrow, "weakRaised"));
 
         var abnormal = productionIndicators.dailyAbnormalTotals(tenantId, from, to);
         row.setReturnHeatCount(mapInt(abnormal, "returnHeat"));
@@ -1568,6 +1570,8 @@ public class DashboardServiceImpl implements IDashboardService {
         row.setEndFatteningCount(groups.endFattening());
         row.setEndPigletCount(groups.endPiglets());
         row.setNewFatteningCount(groups.newFattening());
+        // 存栏结构与期末分群同一份快照、同一批个体（D-0235 / D-0236）。
+        stockStructure.rebuild(tenantId, from.toLocalDate(), groups);
 
         row.setDeathCullCount(productionIndicators.countDeathCull(tenantId, from, to));
         row.setPregnancyLossCount(productionIndicators.countPregnancyLoss(tenantId, from, to));
@@ -1579,7 +1583,7 @@ public class DashboardServiceImpl implements IDashboardService {
 
     /** 母猪和公猪期末存栏读当日重放快照。 */
     private void fillEndStock(FarmIndicatorRecord r, String tenantId, LocalDate asOf) {
-        int prodSow = 0, nonprodSow = 0, pregnantSow = 0, boar = 0;
+        int prodSow = 0, nonprodSow = 0, pregnantSow = 0, boar = 0, total = 0;
         // BRD-STAT-003：期末存栏只认当日快照，而快照是 upsertFarmIndicator 之前刚按业务时间重放出来的。
         // 这里**不再回落实时主表** —— 回落会把「今天的猪群」写进历史行，滚动重算时直接污染历史
         // （旧实现的 bug：任何没有快照的历史日期一重算，期末存栏就变成当天的值）。
@@ -1588,6 +1592,7 @@ public class DashboardServiceImpl implements IDashboardService {
             String type = Objects.toString(row.get("pigType"), "");
             String cs = Objects.toString(row.get("cs"), "");
             int cnt = mapInt(row, "cnt");
+            total += cnt;
             switch (type) {
                 case "sow" -> {
                     if (!cs.isEmpty() && !"HB".equals(cs) && !"END".equals(cs)) {
@@ -1615,6 +1620,8 @@ public class DashboardServiceImpl implements IDashboardService {
         r.setEndNonprodSowCount(nonprodSow);
         r.setPregnantSowCount(pregnantSow);
         r.setEndBoarCount(boar);
+        // 总存栏 = 当日收盘快照全部在场猪只；快照缺失（上线前）时为空，不写 0。
+        r.setTotalStockCount(statusRows.isEmpty() ? null : total);
         // 既有配种率分母使用全部 HB 中满 230 日龄的母猪，独立于第 9 行。
         r.setEndReserve230Count(aggregateQueryMapper.countReserve230OnSnapshot(tenantId, asOf));
     }

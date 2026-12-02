@@ -1,0 +1,135 @@
+package org.dromara.djs.warehouse.stat.export;
+
+import lombok.RequiredArgsConstructor;
+import org.dromara.common.tenant.helper.TenantHelper;
+import org.dromara.djs.common.export.ExportGranularity;
+import org.dromara.djs.common.export.ExportPeriods;
+import org.dromara.djs.common.export.ExportPeriods.Period;
+import org.dromara.djs.common.export.IndicatorExportProvider;
+import org.dromara.djs.common.export.IndicatorExportQuery;
+import org.dromara.djs.common.export.IndicatorExportRow;
+import org.dromara.djs.common.export.IndicatorValues;
+import org.dromara.djs.warehouse.stat.domain.vo.WarehouseIndicatorRecordVo;
+import org.dromara.djs.warehouse.stat.domain.vo.WarehouseMonthlyRecordVo;
+import org.dromara.djs.warehouse.stat.mapper.WarehouseExportMapper;
+import org.dromara.djs.warehouse.stat.mapper.WarehouseExportMapper.DayProduct;
+import org.dromara.djs.warehouse.stat.mapper.WarehouseExportMapper.DemandLine;
+import org.dromara.djs.warehouse.stat.service.IWarehouseStatService;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * 仓库板块导出：日取仓库日表，月取月表，年取年度汇总（与后台、小程序同源）。
+ *
+ * <p>看板额外指标（字段加 {@code x.} 前缀，D-0235 / D-0237）：需求类按需求日从需求单现算；
+ * 生产产品品类数按期内有效生产去重；原料领用与退回按日表加总。</p>
+ */
+@Component
+@RequiredArgsConstructor
+public class WarehouseIndicatorExportProvider implements IndicatorExportProvider {
+
+    private static final String DEFAULT_TENANT = "1001";
+
+    private final IWarehouseStatService statService;
+    private final WarehouseExportMapper exportMapper;
+
+    @Override
+    public String domain() {
+        return "warehouse";
+    }
+
+    @Override
+    public String label() {
+        return "仓库";
+    }
+
+    @Override
+    public int order() {
+        return 3;
+    }
+
+    @Override
+    public List<IndicatorExportRow> rows(IndicatorExportQuery query) {
+        List<Period> periods = ExportPeriods.of(query);
+        LocalDate start = periods.getFirst().start();
+        LocalDate end = periods.getLast().end();
+        NavigableMap<LocalDate, WarehouseIndicatorRecordVo> days = new TreeMap<>();
+        statService.listDaily(start, end).forEach(day -> days.put(day.getStatDate(), day));
+        Map<YearMonth, WarehouseMonthlyRecordVo> months = new HashMap<>();
+        if (query.granularity() == ExportGranularity.MONTH) {
+            statService.listMonthly(YearMonth.from(start).toString(), YearMonth.from(end).toString())
+                .forEach(month -> months.put(YearMonth.parse(month.getStatMonth()), month));
+        }
+        String tenant = currentTenant();
+        List<DemandLine> demand = exportMapper.selectDemandLines(tenant, start, end);
+        List<DayProduct> produced = exportMapper.selectProducedVegProducts(tenant, start, end);
+
+        List<IndicatorExportRow> rows = new ArrayList<>();
+        for (Period period : periods) {
+            Map<String, Object> values = switch (query.granularity()) {
+                case DAY -> IndicatorValues.of(days.get(period.start()));
+                case MONTH -> IndicatorValues.of(months.get(YearMonth.from(period.start())));
+                case YEAR -> IndicatorValues.of(statService.getAnnual(period.start().getYear()));
+            };
+            DemandMetrics metrics = new DemandMetrics();
+            demand.stream().filter(line -> within(line.demandDate(), period)).forEach(metrics::add);
+            metrics.putInto(values);
+            Set<Long> products = new HashSet<>();
+            produced.stream().filter(row -> within(row.day(), period)).forEach(row -> products.add(row.productId()));
+            values.put("x.producedSkuCount", products.size());
+            putRawMaterial(values, days.subMap(period.start(), true, period.end(), true));
+            rows.add(new IndicatorExportRow(period.label(), null, values));
+        }
+        return rows;
+    }
+
+    @Override
+    public List<String> dataNotes(IndicatorExportQuery query) {
+        return List.of(
+            "冻库盘点差异率、冻库盘点损耗率暂不统计（核对表第 39、40 行）。",
+            "果蔬需求满足率按需求日对齐当天的发货；打包扣量后没有发货记录的需求，这一天的实发计为 0。",
+            "果蔬打包规格合格率按「不低于标准重、最多超 3%」判定，实际打包普遍超重，所以合格率偏低。",
+            "按份下单的猪肉按产品名或规格里的单份重量折算 kg，解析不出单份重量的计入「猪肉需求未折算份数」。");
+    }
+
+    private static void putRawMaterial(Map<String, Object> values, Map<LocalDate, WarehouseIndicatorRecordVo> days) {
+        if (days.isEmpty()) {
+            return;
+        }
+        BigDecimal pick = BigDecimal.ZERO;
+        BigDecimal back = BigDecimal.ZERO;
+        for (WarehouseIndicatorRecordVo day : days.values()) {
+            pick = pick.add(zero(day.getProdPickWeight()));
+            back = back.add(zero(day.getVegProdReturnWeight()));
+        }
+        values.put("x.rawPickWeight", pick);
+        values.put("x.rawReturnWeight", back);
+        values.put("x.rawReturnRate", pick.signum() == 0 ? BigDecimal.ZERO.setScale(2)
+            : back.multiply(BigDecimal.valueOf(100)).divide(pick, 2, RoundingMode.HALF_UP));
+    }
+
+    private static boolean within(LocalDate day, Period period) {
+        return day != null && !day.isBefore(period.start()) && !day.isAfter(period.end());
+    }
+
+    private static BigDecimal zero(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
+    }
+
+    private static String currentTenant() {
+        String tenant = TenantHelper.getTenantId();
+        return tenant == null || tenant.isEmpty() ? DEFAULT_TENANT : tenant;
+    }
+}

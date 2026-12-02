@@ -6,6 +6,7 @@ import org.dromara.common.core.exception.ServiceException;
 import org.dromara.djs.plant.indicator.mapper.PlantPlotSnapshotMapper;
 import org.dromara.djs.plant.indicator.mapper.PlantPlotSnapshotMapper.CapturedPlot;
 import org.dromara.djs.plant.indicator.mapper.PlantPlotSnapshotMapper.CurrentPlotRow;
+import org.dromara.djs.plant.indicator.mapper.PlantPlotSnapshotMapper.PickingTotals;
 import org.dromara.djs.plant.indicator.mapper.PlantPlotSnapshotMapper.Totals;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -84,10 +85,21 @@ public class PlotSnapshotService {
         return snapshots;
     }
 
+    /** 区间内每日收工时的可采摘汇总，按日期排序；没有收工记录的日子不出现。 */
+    public NavigableMap<LocalDate, PickingTotals> pickingTotals(String tenantId, LocalDate from, LocalDate to) {
+        NavigableMap<LocalDate, PickingTotals> snapshots = new TreeMap<>();
+        for (PickingTotals row : mapper.selectPickingTotals(tenantId, from, to)) {
+            snapshots.put(row.snapDate(), row);
+        }
+        return snapshots;
+    }
+
     private static final class PlotState {
         private final CurrentPlotRow plot;
         private final Set<Long> cropIds = new TreeSet<>();
+        private final Set<Long> pickingCropIds = new TreeSet<>();
         private boolean inField;
+        private boolean picking;
         private boolean pendingRotation;
         private boolean overdue;
 
@@ -107,12 +119,22 @@ public class PlotSnapshotService {
                 }
                 overdue |= round.lastHarvestDate() != null && round.lastHarvestDate().isBefore(date);
             }
+            if ("picking".equals(harvestStatus)) {
+                // 可采摘 = 有处于采摘中的茬（D-0237）。
+                picking = true;
+                if (round.cropId() != null) {
+                    pickingCropIds.add(round.cropId());
+                }
+            }
         }
 
         private CapturedPlot toSnapshot() {
-            String crops = cropIds.stream().map(String::valueOf).collect(Collectors.joining(",", "[", "]"));
             return new CapturedPlot(IdWorker.getId(), plot.plotId(), plot.zoneId(), plot.area(), plot.plotStatus() == 1,
-                inField, pendingRotation, overdue, crops);
+                inField, pendingRotation, overdue, jsonIds(cropIds), picking, jsonIds(pickingCropIds));
+        }
+
+        private static String jsonIds(Set<Long> ids) {
+            return ids.stream().map(String::valueOf).collect(Collectors.joining(",", "[", "]"));
         }
     }
 }

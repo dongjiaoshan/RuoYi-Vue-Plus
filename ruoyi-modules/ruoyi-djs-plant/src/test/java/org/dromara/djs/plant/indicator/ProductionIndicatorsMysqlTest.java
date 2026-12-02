@@ -76,6 +76,7 @@ class ProductionIndicatorsMysqlTest {
     private SqlSession session;
     private ProductionIndicatorService service;
     private Consumer<LocalDate> captureSnapshot;
+    private PlotSnapshotService snapshotService;
     private LocalDate businessDate;
     private PlotIdleIntervalService idleIntervals;
     private String initializeIdleHistory;
@@ -196,6 +197,7 @@ class ProductionIndicatorsMysqlTest {
         applyMigration(migrations.resolve("V202609301130__PLT-STAT-V11-plot-idle-interval.sql"));
         applyMigration(migrations.resolve("V202609301700__PLT-STAT-V12-event-indicators.sql"));
         applyMigration(migrations.resolve("V202609301800__PLT-STAT-V12-plot-daily-snapshot.sql"));
+        applyMigration(migrations.resolve("V202610011210__PLT-STAT-EXPORT-picking-snapshot.sql"));
 
         MybatisConfiguration config = new MybatisConfiguration(new Environment("local", new JdbcTransactionFactory(),
             new SingleConnectionDataSource(connection, true)));
@@ -215,6 +217,7 @@ class ProductionIndicatorsMysqlTest {
         businessDate = LocalDate.now(shanghai);
         InstantSource time = () -> businessDate.atTime(23, 50).atZone(shanghai).toInstant();
         var snapshots = new PlotSnapshotService(session.getMapper(PlantPlotSnapshotMapper.class), time);
+        snapshotService = snapshots;
         var registry = new DjsJobRegistry();
         new PlantPlotSnapshotJob(snapshots, registry).register();
         captureSnapshot = registry.get("plant-plot-snapshot");
@@ -326,6 +329,12 @@ class ProductionIndicatorsMysqlTest {
             () -> assertThat(month.inFieldCropCount()).as("种植 47").isEqualTo(2),
             () -> assertThat(month.idleArea()).as("种植 48").isEqualByComparingTo("2.50"),
             () -> assertThat(month.pendingRotationPlotCount()).as("种植 50").isEqualTo(10)
+        );
+        var picking = snapshotService.pickingTotals(TENANT, close, close).get(close);
+        assertAll(
+            () -> assertThat(picking.pickingArea()).as("可采摘面积：地块 20、30 各有采摘中茬").isEqualByComparingTo("8"),
+            () -> assertThat(picking.pickingPlotCount()).as("可采摘地块").isEqualTo(2),
+            () -> assertThat(picking.pickingCropCount()).as("可采摘品种跨地块去重").isEqualTo(1)
         );
     }
 
