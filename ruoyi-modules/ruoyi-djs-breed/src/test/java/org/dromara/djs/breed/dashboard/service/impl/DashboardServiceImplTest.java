@@ -24,6 +24,7 @@ import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.Marketin
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.WeanedLitter;
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.WeaningBatchRow;
 import org.dromara.djs.breed.dashboard.mapper.SowRecordMapper;
+import org.dromara.djs.breed.core.service.IAgeBucketingService;
 import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper;
 import org.dromara.djs.breed.production.mapper.SowPerformanceMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,6 +59,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
@@ -121,7 +123,7 @@ class DashboardServiceImplTest {
             farmIndicatorRecordMapper, farrowingRateMapper, weaningAggregateSyncMapper,
             sowPerformanceMapper, productionCycleConfigService, fattenAgeStageService,
             new ProductionIndicatorCalculator(productionIndicatorMapper),
-            new StockStructureWriter(stockStructureMapper, productionIndicatorMapper));
+            new StockStructureWriter(stockStructureMapper, mock(IAgeBucketingService.class)));
     }
 
     @Test

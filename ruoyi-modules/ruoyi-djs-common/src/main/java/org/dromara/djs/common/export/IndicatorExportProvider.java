@@ -22,6 +22,11 @@ public interface IndicatorExportProvider {
         return false;
     }
 
+    /** 随后台配置变化的列（如按「育肥日龄阶段配置」分档的日龄分布），排在注册表列之后。 */
+    default List<IndicatorColumn> dynamicColumns(ExportGranularity granularity) {
+        return List.of();
+    }
+
     /** 按粒度逐期取数，期间按时间正序。 */
     List<IndicatorExportRow> rows(IndicatorExportQuery query);
 

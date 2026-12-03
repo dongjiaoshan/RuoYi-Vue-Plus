@@ -2,12 +2,16 @@ package org.dromara.djs.breed.dashboard.export;
 
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.tenant.helper.TenantHelper;
+import org.dromara.djs.breed.core.service.IAgeBucketingService;
+import org.dromara.djs.breed.dashboard.domain.StockStructureBuckets;
+import org.dromara.djs.breed.dashboard.domain.StockStructureBuckets.Dimension;
 import org.dromara.djs.breed.dashboard.domain.vo.FarmIndicatorRecordVo;
 import org.dromara.djs.breed.dashboard.domain.vo.MonthlyProductionStatVo;
 import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper;
 import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper.StructureDayRow;
 import org.dromara.djs.breed.dashboard.service.IDashboardService;
 import org.dromara.djs.common.export.ExportGranularity;
+import org.dromara.djs.common.export.IndicatorColumn;
 import org.dromara.djs.common.export.ExportPeriods;
 import org.dromara.djs.common.export.ExportPeriods.Period;
 import org.dromara.djs.common.export.IndicatorExportProvider;
@@ -41,6 +45,7 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
 
     private final IDashboardService dashboardService;
     private final StockStructureMapper stockStructureMapper;
+    private final IAgeBucketingService ageBucketing;
 
     @Override
     public String domain() {
@@ -55,6 +60,34 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
     @Override
     public int order() {
         return 1;
+    }
+
+    /**
+     * 后备周龄、育肥日龄、仔猪日龄分布：分档与小程序库存分布同源，育肥随后台「育肥日龄阶段配置」变化（D-0239）。
+     * 配置改动后，历史日期须重算养殖日数据才会按新分档出数。
+     */
+    @Override
+    public List<IndicatorColumn> dynamicColumns(ExportGranularity granularity) {
+        List<IndicatorColumn> columns = new ArrayList<>();
+        String end = granularity == ExportGranularity.DAY ? "" : "；月、年取期末那天";
+        ageColumns(columns, granularity, Dimension.RESERVE_WEEKS, IAgeBucketingService.RESERVE,
+            "日末后备状态母猪按出生周龄分档，分档同小程序库存分布，各档之和 = 母猪状态分布·后备" + end);
+        ageColumns(columns, granularity, Dimension.FATTENING_AGE, IAgeBucketingService.FATTENING,
+            "日末育肥猪按出生日龄分档，分档取后台「育肥日龄阶段配置」（同小程序库存分布，不足首段起始的并入首段），各档之和 = 期末育肥猪存栏" + end);
+        ageColumns(columns, granularity, Dimension.PIGLET_AGE, IAgeBucketingService.PIGLET,
+            "日末仔猪按出生日龄分档，分档同小程序库存分布，各档之和 = 期末仔猪存栏" + end);
+        return columns;
+    }
+
+    private void ageColumns(List<IndicatorColumn> columns, ExportGranularity granularity, Dimension dimension,
+                            String pigType, String caliber) {
+        List<String> buckets = new ArrayList<>(List.of(ageBucketing.forPigType(pigType).labels()));
+        buckets.add(StockStructureBuckets.UNKNOWN);
+        for (String bucket : buckets) {
+            String label = StockStructureBuckets.UNKNOWN.equals(bucket) ? "出生日期未知" : bucket;
+            columns.add(new IndicatorColumn(dimension.label() + "·" + label, "头", null, granularity,
+                "x.struct." + dimension.name() + "." + bucket, null, null, null, caliber));
+        }
     }
 
     @Override
@@ -91,7 +124,7 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
     @Override
     public List<String> dataNotes(IndicatorExportQuery query) {
         return List.of(
-            "存栏结构（母猪状态、胎次、怀孕天数、后备周龄、育肥与仔猪日龄）和总存栏按每天收盘的猪只记录计算，2026-07-05 之前没有记录，显示为空；月、年取期末那天。",
+            "存栏结构（母猪状态、胎次、怀孕天数、后备周龄、育肥与仔猪日龄）和总存栏按每天收盘的猪只记录计算，2026-07-05 之前没有记录，显示为空；月、年取期末那天。后备周龄、育肥与仔猪日龄按出生日期算，分档与小程序库存分布一致，育肥分档取后台「育肥日龄阶段配置」。",
             "疫苗、保健、治疗头次依赖用药登记；没有登记的日子为 0。",
             "断奶称重目前全部是默认的 5 kg（小程序断奶页按字典默认值带出，未实际称重），断奶均重、进栏均重不反映真实重量。",
             "按日导出的健仔、胎次、怀孕天数、断配间隔、分娩率等与月表用同一计算，只是区间取当天；当天没有这类业务时为空。比率不要跨日平均，月值请按月导出。",

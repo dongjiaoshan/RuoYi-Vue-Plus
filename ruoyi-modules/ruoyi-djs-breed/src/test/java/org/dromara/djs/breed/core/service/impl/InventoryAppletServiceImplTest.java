@@ -53,7 +53,7 @@ class InventoryAppletServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new InventoryAppletServiceImpl(pigMapper, barnMapper, fattenAgeStageService,
+        service = new InventoryAppletServiceImpl(pigMapper, barnMapper, new AgeBucketingServiceImpl(fattenAgeStageService),
             pigBreedingMapper, pigCoreService);
     }
 

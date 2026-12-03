@@ -64,6 +64,15 @@ public interface StockStructureMapper {
         """)
     List<DaysCount> pregnancyDayCounts(@Param("tenantId") String tenantId, @Param("day") LocalDate day);
 
+    /** 当日后备状态（HB）母猪按出生日期计数（与小程序库存分布的后备同一批猪，D-0239）。 */
+    @Select("""
+        SELECT birth_date AS birthDate, COUNT(*) AS headCount
+          FROM t_farm_pig_snapshot
+         WHERE tenant_id = #{tenantId} AND snap_date = #{day} AND pig_type = 'sow' AND current_status = 'HB'
+         GROUP BY birth_date
+        """)
+    List<BirthCount> reserveBirthCounts(@Param("tenantId") String tenantId, @Param("day") LocalDate day);
+
     @Delete("DELETE FROM t_farm_stock_structure_daily WHERE tenant_id = #{tenantId} AND stat_date = #{day}")
     int deleteDay(@Param("tenantId") String tenantId, @Param("day") LocalDate day);
 
@@ -93,6 +102,8 @@ public interface StockStructureMapper {
     record ParityCount(int parity, int headCount) {}
 
     record DaysCount(Integer days, int headCount) {}
+
+    record BirthCount(LocalDate birthDate, int headCount) {}
 
     record StructureRow(String dimension, String bucket, int headCount) {}
 

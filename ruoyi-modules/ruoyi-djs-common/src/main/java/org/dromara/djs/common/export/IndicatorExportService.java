@@ -53,7 +53,7 @@ public class IndicatorExportService {
         List<SheetData> sheets = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         for (IndicatorExportProvider provider : selected) {
-            List<IndicatorColumn> columns = registry.columns(provider.domain(), query.granularity());
+            List<IndicatorColumn> columns = columns(provider, query.granularity());
             sheets.add(sheet(provider, columns, provider.rows(query), query.granularity()));
             provider.dataNotes(query).forEach(note -> notes.add(provider.label() + "：" + note));
         }
@@ -186,13 +186,19 @@ public class IndicatorExportService {
     private List<List<Object>> dictionaryRows(List<IndicatorExportProvider> selected, ExportGranularity granularity) {
         List<List<Object>> rows = new ArrayList<>();
         for (IndicatorExportProvider provider : selected) {
-            for (IndicatorColumn column : registry.columns(provider.domain(), granularity)) {
+            for (IndicatorColumn column : columns(provider, granularity)) {
                 rows.add(List.of(provider.label(), granularity.label(), column.header(), nullToEmpty(column.unit()),
                     column.row() == null ? "看板额外指标" : String.valueOf(column.row()), nullToEmpty(column.caliber()),
                     column.hasRatioParts() ? ratioText(column) : ""));
             }
         }
         return rows;
+    }
+
+    private List<IndicatorColumn> columns(IndicatorExportProvider provider, ExportGranularity granularity) {
+        List<IndicatorColumn> columns = new ArrayList<>(registry.columns(provider.domain(), granularity));
+        columns.addAll(provider.dynamicColumns(granularity));
+        return columns;
     }
 
     private static String ratioText(IndicatorColumn column) {

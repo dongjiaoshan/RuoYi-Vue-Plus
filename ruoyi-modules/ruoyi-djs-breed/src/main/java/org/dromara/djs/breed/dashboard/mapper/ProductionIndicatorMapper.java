@@ -142,7 +142,7 @@ public interface ProductionIndicatorMapper {
     List<WeaningBatchRow> weaningBatches(@Param("tenantId") String tenantId, @Param("farrowIds") Collection<Long> farrowIds,
                                          @Param("asOf") LocalDateTime asOf);
 
-    /** 日末后备母猪存栏的识别与旧引种单匹配，计数与周龄分布共用。 */
+    /** 日末后备母猪存栏的识别与旧引种单匹配。 */
     String INTRODUCED_RESERVE_CTE = """
         WITH reserves AS (
             SELECT s.tenant_id, s.pig_id, p.introduce_type, origin.intro_date,
@@ -212,23 +212,6 @@ public interface ProductionIndicatorMapper {
                               AND i.introduce_type = u.introduce_type
         """)
     int countIntroducedReserve(String tenantId, LocalDate day);
-
-    /**
-     * 日末后备母猪按进入后备群日期的头数（与 {@link #countIntroducedReserve} 同一集合，Σ 头数相等）。
-     * 能关联到猪档的取逐头 INTRO 进 HB 日，缺则取猪档引种日期；旧单只按同日同方式封顶计数。
-     */
-    @Select(INTRODUCED_RESERVE_CTE + """
-        SELECT entry_date AS entryDate, CAST(SUM(head_count) AS SIGNED) AS headCount FROM (
-            SELECT match_date AS entry_date, COUNT(*) AS head_count FROM matches WHERE linked GROUP BY match_date
-            UNION ALL
-            SELECT u.intro_date, LEAST(u.candidate_count, i.order_count)
-              FROM unmatched u
-              JOIN legacy_orders i ON i.tenant_id = u.tenant_id AND i.introduce_date = u.intro_date
-                                  AND i.introduce_type = u.introduce_type
-        ) x GROUP BY entry_date
-        """)
-    List<ReserveEntry> introducedReserveEntries(String tenantId, LocalDate day);
-
 
     /** 毛菜间和仓库果蔬实称沿用 kg，仓库饲料物资按商品单位折算。 */
     @Select("""
@@ -741,8 +724,6 @@ public interface ProductionIndicatorMapper {
                            LocalDateTime weaningDate) {}
 
     record GroupMember(long pigId, String pigType, String currentPigType, LocalDate weanDate, LocalDate birthDate) {}
-
-    record ReserveEntry(LocalDate entryDate, int headCount) {}
 
     record GroupChange(long id, long pigId, LocalDateTime changeTime, String oldStatus, String eventType, String newStatus,
                        String oldPigType, String newPigType, String currentPigType, LocalDate weanDate) {}

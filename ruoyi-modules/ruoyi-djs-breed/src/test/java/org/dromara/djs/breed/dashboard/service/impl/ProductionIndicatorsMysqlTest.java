@@ -18,6 +18,7 @@ import org.dromara.djs.breed.dashboard.mapper.FarrowingRateMapper;
 import org.dromara.djs.breed.dashboard.mapper.MonthlyProductionMapper;
 import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper;
 import org.dromara.djs.breed.dashboard.mapper.SowRecordMapper;
+import org.dromara.djs.breed.core.service.IAgeBucketingService;
 import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper;
 import org.dromara.djs.breed.dashboard.mapper.WeaningAggregateSyncMapper;
 import org.dromara.djs.breed.production.mapper.SowPerformanceMapper;
@@ -180,7 +181,7 @@ class ProductionIndicatorsMysqlTest {
             farrowingRate, mock(WeaningAggregateSyncMapper.class), mock(SowPerformanceMapper.class),
             mock(IProductionCycleConfigService.class), mock(IFattenAgeStageService.class),
             new ProductionIndicatorCalculator(session.getMapper(ProductionIndicatorMapper.class)),
-            new StockStructureWriter(mock(StockStructureMapper.class), session.getMapper(ProductionIndicatorMapper.class)));
+            new StockStructureWriter(mock(StockStructureMapper.class), mock(IAgeBucketingService.class)));
     }
 
     @AfterEach

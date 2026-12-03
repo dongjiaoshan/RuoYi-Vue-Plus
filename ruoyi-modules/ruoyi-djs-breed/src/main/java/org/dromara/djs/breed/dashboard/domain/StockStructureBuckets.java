@@ -1,7 +1,5 @@
 package org.dromara.djs.breed.dashboard.domain;
 
-import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -9,9 +7,12 @@ import java.util.Map;
 /**
  * 养殖日末存栏结构的维度与分档（D-0235 / D-0236，分档沿用甲方看板 V1）。
  *
- * <p>每个维度都带兜底档（未知、超出看板范围），保证各档之和等于对应猪群的日末存栏：
- * 母猪状态 = 全部母猪；胎次 = 生产母猪；怀孕天数 = 配种态母猪；后备周龄 = 后备母猪存栏；
+ * <p>每个维度都带兜底档（未知、超出范围），保证各档之和等于对应猪群的日末存栏：
+ * 母猪状态 = 全部母猪；胎次 = 生产母猪；怀孕天数 = 配种态母猪；后备周龄 = 后备状态母猪；
  * 育肥日龄 = 期末育肥；仔猪日龄 = 期末仔猪。</p>
+ *
+ * <p>后备周龄、育肥日龄、仔猪日龄与小程序库存分布用同一套分档（{@code IAgeBucketingService}，D-0239），
+ * 分档编码就是分段标签，育肥随后台「育肥日龄阶段配置」变化；这里只定义其余三个维度的固定分档。</p>
  */
 public final class StockStructureBuckets {
 
@@ -25,6 +26,11 @@ public final class StockStructureBuckets {
         RESERVE_WEEKS("后备母猪周龄分布"),
         FATTENING_AGE("育肥猪日龄分组"),
         PIGLET_AGE("仔猪日龄分布");
+
+        /** 按出生日龄分档、分档来自公共分档服务的维度。 */
+        public boolean ageBased() {
+            return this == RESERVE_WEEKS || this == FATTENING_AGE || this == PIGLET_AGE;
+        }
 
         private final String label;
 
@@ -54,19 +60,6 @@ public final class StockStructureBuckets {
             new Bucket("D0_30", "0~30 天"), new Bucket("D31_60", "31~60 天"), new Bucket("D61_90", "61~90 天"),
             new Bucket("D91_115", "91~115 天"), new Bucket("D116PLUS", "115 天以上"),
             new Bucket(UNKNOWN, "无配种记录")));
-        BUCKETS.put(Dimension.RESERVE_WEEKS, List.of(
-            new Bucket("W0_4", "≤4 周"), new Bucket("W5_8", "5~8 周"), new Bucket("W9_12", "9~12 周"),
-            new Bucket("W13_16", "13~16 周"), new Bucket("W17PLUS", "16 周以上"),
-            new Bucket(UNKNOWN, "入群日期未知")));
-        BUCKETS.put(Dimension.FATTENING_AGE, List.of(
-            new Bucket("A0_25", "26 天以下"), new Bucket("A26_55", "26~55 天"), new Bucket("A56_85", "56~85 天"),
-            new Bucket("A86_115", "86~115 天"), new Bucket("A116_145", "116~145 天"),
-            new Bucket("A146_175", "146~175 天"), new Bucket("A176PLUS", "176 天以上"),
-            new Bucket(UNKNOWN, "出生日期未知")));
-        BUCKETS.put(Dimension.PIGLET_AGE, List.of(
-            new Bucket("A0_6", "0~6 天"), new Bucket("A7_13", "7~13 天"), new Bucket("A14_20", "14~20 天"),
-            new Bucket("A21_25", "21~25 天"), new Bucket("A26PLUS", "25 天以上"),
-            new Bucket(UNKNOWN, "出生日期未知")));
     }
 
     private StockStructureBuckets() {
@@ -111,63 +104,6 @@ public final class StockStructureBuckets {
         return days <= 115 ? "D91_115" : "D116PLUS";
     }
 
-    /** 后备周龄按进入后备群的天数折周：28 天以内为「≤4 周」，依此类推。 */
-    public static String reserveWeeks(LocalDate entryDate, LocalDate day) {
-        if (entryDate == null || entryDate.isAfter(day)) {
-            return UNKNOWN;
-        }
-        long days = ChronoUnit.DAYS.between(entryDate, day);
-        if (days <= 28) {
-            return "W0_4";
-        }
-        if (days <= 56) {
-            return "W5_8";
-        }
-        if (days <= 84) {
-            return "W9_12";
-        }
-        return days <= 112 ? "W13_16" : "W17PLUS";
-    }
 
-    /** 育肥猪日龄 = 统计日 − 出生日期。 */
-    public static String fatteningAge(LocalDate birthDate, LocalDate day) {
-        if (birthDate == null || birthDate.isAfter(day)) {
-            return UNKNOWN;
-        }
-        long age = ChronoUnit.DAYS.between(birthDate, day);
-        if (age < 26) {
-            return "A0_25";
-        }
-        if (age <= 55) {
-            return "A26_55";
-        }
-        if (age <= 85) {
-            return "A56_85";
-        }
-        if (age <= 115) {
-            return "A86_115";
-        }
-        if (age <= 145) {
-            return "A116_145";
-        }
-        return age <= 175 ? "A146_175" : "A176PLUS";
-    }
 
-    /** 仔猪日龄 = 统计日 − 出生日期。 */
-    public static String pigletAge(LocalDate birthDate, LocalDate day) {
-        if (birthDate == null || birthDate.isAfter(day)) {
-            return UNKNOWN;
-        }
-        long age = ChronoUnit.DAYS.between(birthDate, day);
-        if (age <= 6) {
-            return "A0_6";
-        }
-        if (age <= 13) {
-            return "A7_13";
-        }
-        if (age <= 20) {
-            return "A14_20";
-        }
-        return age <= 25 ? "A21_25" : "A26PLUS";
-    }
 }
