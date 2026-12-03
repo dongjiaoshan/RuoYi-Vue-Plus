@@ -139,7 +139,8 @@ class ProductionIndicatorsMysqlTest {
             "V202609301500__BRD-STAT-V12-monthly-indicators.sql",
             "V202609301600__BRD-STAT-V12-annual-indicators.sql",
             "V202610011200__BRD-STAT-EXPORT-stock-structure.sql",
-            "V202610011230__BRD-STAT-EXPORT-daily-breeding.sql")) {
+            "V202610011230__BRD-STAT-EXPORT-daily-breeding.sql",
+            "V202610011400__BRD-STAT-EXPORT-daily-terminals-gain.sql")) {
             Path sql = Path.of("../../ruoyi-admin/src/main/resources/db/migration", migration);
             for (String statement : Files.readString(sql).split(";")) {
                 if (!statement.isBlank()) {
@@ -1391,11 +1392,18 @@ class ProductionIndicatorsMysqlTest {
         assertThat(row.getMarketingNetGainKg()).isEqualByComparingTo("60");
         assertThat(row.getMarketingGainDays()).isEqualTo(100);
         assertThat(row.getAvgDailyGainGrams()).as("养殖 76 60kg/100天").isEqualByComparingTo("600.0");
+        // D-0240：日表日增重与月表同一计算、区间取当天。
+        FarmIndicatorRecord feb1 = day(FEB1);
+        assertThat(feb1.getMarketingNetGainKg()).isEqualByComparingTo("60");
+        assertThat(feb1.getMarketingGainDays()).isEqualTo(100);
+        assertThat(feb1.getAvgDailyGainGrams()).as("养殖 76 按日").isEqualByComparingTo("600.0");
+        assertThat(day(FEB1.plusDays(1)).getAvgDailyGainGrams()).as("出栏猪没有断奶记录，日增重留空").isNull();
 
         execute("UPDATE t_farm_pig_info SET wean_date='2024-12-15', wean_weight=130 WHERE id=2");
         rollups(FEB);
         assertThat(month(FEB).getMarketingGainDays()).isEqualTo(150);
         assertThat(month(FEB).getAvgDailyGainGrams()).as("养殖 76 (60+20)kg/(100+50)天").isEqualByComparingTo("533.3");
+        assertThat(day(FEB1.plusDays(1)).getAvgDailyGainGrams()).as("养殖 76 按日 20kg/50天").isEqualByComparingTo("400.0");
     }
 
     @Test
@@ -1467,6 +1475,12 @@ class ProductionIndicatorsMysqlTest {
         assertThat(row.getAvgPigletDeathAgeDays()).as("养殖 98 20天，另1头无出生日").isEqualByComparingTo("20.0");
         assertThat(row.getCulledSowParitySum()).isEqualTo(5);
         assertThat(row.getCulledSowParityValidCount()).isEqualTo(1);
+        // D-0240：日表的仔猪死亡、育肥死亡/淘汰与月表同一归群，逐日加总等于月值。
+        assertThat(readDay(FEB1).getPigletDeathCount()).as("养殖 77 按日").isEqualTo(1);
+        assertThat(readDay(FEB1.plusDays(1)).getPigletDeathCount()).isEqualTo(1);
+        assertThat(readDay(FEB1.plusDays(5)).getFatteningCullCount()).as("养殖 82 分子按日").isEqualTo(1);
+        assertThat(readDay(FEB1.plusDays(5)).getProductionSowCullCount()).isEqualTo(2);
+        assertThat(day(FEB1.plusDays(4)).getFatteningDeathCount()).as("养殖 81 分子按日").isEqualTo(1);
         assertThat(row.getAvgCulledSowParity()).as("养殖 110 最近胎次5，排除淘汰后和缺失胎次").isEqualByComparingTo("5.00");
 
         execute("DELETE FROM t_farm_indicator_record WHERE stat_date >= '2025-02-01'");

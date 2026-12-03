@@ -1562,9 +1562,16 @@ public class DashboardServiceImpl implements IDashboardService {
         r.setGestationValidCount(mapInt(farrow, "gestationCount"));
         r.setMarketingAgeDaysSum(marketing.age().days());
         r.setMarketingAgeValidCount(marketing.age().count());
-        var terminals = productionIndicators.annualTerminals(tenantId, from, to);
+        r.setMarketingNetGainKg(scale3(marketing.netGain()));
+        r.setMarketingGainDays(marketing.gainDays());
+        r.setAvgDailyGainGrams(marketing.gainDays() == 0 ? null : ProductionIndicatorCalculator.dailyAverage(
+            marketing.netGain().movePointRight(3), marketing.gainDays(), 1));
+        var terminals = productionIndicators.dailyTerminals(tenantId, from, to);
         r.setProductionSowDeathCount(terminals.sowDeaths());
         r.setProductionSowCullCount(terminals.sowCulls());
+        r.setPigletDeathCount(terminals.pigletDeaths());
+        r.setFatteningDeathCount(terminals.fatteningDeaths());
+        r.setFatteningCullCount(terminals.fatteningCulls());
         var medicine = productionIndicators.medicineTimes(tenantId, from, to, false);
         r.setVaccinePigTimes(mapInt(medicine, "vaccine"));
         r.setHealthPigTimes(mapInt(medicine, "health"));

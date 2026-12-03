@@ -106,6 +106,10 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
                 case MONTH -> IndicatorValues.of(monthly(YearMonth.from(period.start())));
                 case YEAR -> yearly(period.start().getYear());
             };
+            // 日增重：没有一头出栏猪带断奶日期和断奶重时算不出，留空而不是 0 g/天（D-0240）。
+            if (values.get("marketingGainDays") instanceof Number gainDays && gainDays.intValue() == 0) {
+                values.put("avgDailyGainGrams", null);
+            }
             if (query.granularity() == ExportGranularity.YEAR) {
                 values.put("x.returnEmptyAbortion", yearReturnEmptyAbortion(period));
             } else if (query.granularity() == ExportGranularity.MONTH) {
@@ -129,7 +133,7 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
             "断奶称重目前全部是默认的 5 kg（小程序断奶页按字典默认值带出，未实际称重），断奶均重、进栏均重不反映真实重量。",
             "按日导出的健仔、胎次、怀孕天数、断配间隔、分娩率等与月表用同一计算，只是区间取当天；当天没有这类业务时为空。比率不要跨日平均，月值请按月导出。",
             "饲料消耗量只含走「领用 → 饲喂」登记的饲料；未登记的配合料、精料不在其中。",
-            "出栏猪多为系统上线前就在场的猪，没有断奶记录，日增重、净增重暂时算不出。");
+            "日增重按（出栏重 − 断奶重）÷（出栏日 − 断奶日 + 1）计算，只算带断奶日期和断奶重的出栏猪。目前出栏的猪都是系统上线前断奶的，没有断奶记录，日增重留空；系统里断奶的猪出栏后才会有数。");
     }
 
     private MonthlyProductionStatVo.ProductionIndicators monthly(YearMonth month) {

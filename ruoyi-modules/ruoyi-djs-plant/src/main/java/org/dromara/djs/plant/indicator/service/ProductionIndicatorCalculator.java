@@ -78,14 +78,14 @@ final class ProductionIndicatorCalculator {
         }
     }
 
+    /** 采摘称重 × 作物绩效单价按日、按月累计，并记下当期有采摘的班组（D-0240）。 */
     void addDailyPerformance(List<DailyPerformance> estimates, List<Member> roster) {
         members = roster;
-        Map<Long, List<Member>> byTeam = roster.stream().collect(Collectors.groupingBy(Member::teamId));
         for (DailyPerformance entry : estimates) {
-            var day = day(entry.date());
-            day.performanceEstimate = day.performanceEstimate.add(entry.amount());
-            byTeam.getOrDefault(entry.teamId(), List.of()).stream().filter(m -> m.onRoster(entry.date()))
-                .map(Member::userId).forEach(day.estimatedMembers::add);
+            for (Bucket bucket : List.of(day(entry.date()), month(YearMonth.from(entry.date())))) {
+                bucket.performanceEstimate = bucket.performanceEstimate.add(entry.amount());
+                bucket.pickingTeams.add(entry.teamId());
+            }
         }
     }
 
@@ -256,7 +256,7 @@ final class ProductionIndicatorCalculator {
             b.farmWorkCount, b.farmWorkArea, b.harvestPlots.size(), b.inboundWeight, b.inboundCrops.size(),
             b.inboundPlots.size(), b.inboundUnmatched, b.rotationByPlot.size(), sumAreas(b.rotationByPlot),
             b.rotationWaitDays, b.rotationWaitCount, b.rotationUnmatched, b.disasterPlots.size(),
-            ProductionIndicator.divide(b.performanceEstimate, b.estimatedMembers.size(), 2), b.dockUnmatched,
+            pickingPerformancePerPerson(b, date), b.dockUnmatched,
             snapshot == null ? null : snapshot.idlePlotCount(),
             snapshot == null ? null : snapshot.idleArea(),
             snapshot == null ? null : snapshot.inFieldArea(),
@@ -273,7 +273,7 @@ final class ProductionIndicatorCalculator {
             b.planCount, b.planCompleted, b.farmWorkCount, b.farmWorkArea, b.harvestRounds,
             b.inboundWeight, b.inboundCrops.size(), b.inboundPlots.size(), b.inboundUnmatched,
             b.rotationRounds, b.rotationArea, b.rotationUnmatched, b.performanceAmount, b.yieldCompletionPercent(),
-            b.rotationAverageDays(), b.disasterPlots.size(), performancePerPerson(b, period.atEndOfMonth()),
+            b.rotationAverageDays(), b.disasterPlots.size(), pickingPerformancePerPerson(b, period.atEndOfMonth()),
             b.disasterLossArea.setScale(3, RoundingMode.HALF_UP), b.disasterLossYield, b.dockUnmatched,
             snapshot == null ? null : snapshot.idlePlotCount(),
             snapshot == null ? null : ProductionIndicator.divide(
@@ -295,6 +295,18 @@ final class ProductionIndicatorCalculator {
             performancePerPerson(b, from.plusYears(1).minusDays(1)), b.dockUnmatched,
             snapshot == null ? null : ProductionIndicator.divide(
                 BigDecimal.valueOf((long) b.plantedRounds + sameDayPlantings), snapshot.totalPlotCount(), 2));
+    }
+
+    /**
+     * 人均采摘绩效（日、月，D-0240；班组人数取法 D-0241）：Σ（采摘称重 × 作物绩效单价）÷ 当期有采摘的各班组人数之和。
+     * 班组人数取当期最后一天（未过完的取到昨天）在册成员；一人在两个班组各计一次。
+     */
+    private BigDecimal pickingPerformancePerPerson(Bucket b, LocalDate end) {
+        LocalDate rosterDate = end.isBefore(until) ? end : until.minusDays(1);
+        int people = Math.toIntExact(members.stream()
+            .filter(m -> b.pickingTeams.contains(m.teamId()) && m.onRoster(rosterDate))
+            .map(m -> m.teamId() + ":" + m.userId()).distinct().count());
+        return ProductionIndicator.divide(b.performanceEstimate, people, 2);
     }
 
     private BigDecimal performancePerPerson(Bucket b, LocalDate end) {
@@ -336,7 +348,7 @@ final class ProductionIndicatorCalculator {
         private BigDecimal disasterLossYield = BigDecimal.ZERO;
         private BigDecimal actualYield;
         private BigDecimal netExpectedYield = BigDecimal.ZERO;
-        private final Set<Long> estimatedMembers = new HashSet<>();
+        private final Set<Long> pickingTeams = new HashSet<>();
         private BigDecimal performanceEstimate = BigDecimal.ZERO;
         private BigDecimal performanceAmount = BigDecimal.ZERO;
         private String performanceThrough;

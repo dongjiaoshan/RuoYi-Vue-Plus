@@ -671,6 +671,17 @@
    "den": null,
    "factor": null,
    "caliber": "本期确认到店的果蔬产品去重数，到店日与果蔬接收量相同；月、年按期内去重（D-0236）"
+  },
+  {
+   "name": "果蔬产品需求满足率",
+   "unit": "%",
+   "row": null,
+   "granularity": "MONTH",
+   "field": "x.vegDemandFulfillmentRate",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "本店当月每天满足率的算术平均（有需求的天）；每天 = 需求日当天实际发货份数 ÷ 需求份数（同产品对齐，超发按需求截断，不含 kg 单），与仓库第 22、27 行同一算法，按门店拆开（D-0240 / D-0241）"
   }
  ]
 }

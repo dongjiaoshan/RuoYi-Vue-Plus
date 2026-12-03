@@ -1597,6 +1597,50 @@
    "caliber": "按当日计算，与月度第 79 行同一算法、区间取当天（D-0238）；当天没有这类业务时为空，比率不要跨日平均，月值请按月导出。月度口径：当月死亡生产母猪 ÷ 当月平均生产母猪存栏"
   },
   {
+   "name": "日增重",
+   "unit": "g/天",
+   "row": null,
+   "granularity": "DAY",
+   "field": "avgDailyGainGrams",
+   "num": "marketingNetGainKg",
+   "den": "marketingGainDays",
+   "factor": 1000,
+   "caliber": "按当日计算，与月度第 76 行同一算法、区间取当天（D-0238）；当天没有这类业务时为空，比率不要跨日平均，月值请按月导出。月度口径：（出栏重 − 断奶重）÷（出栏日 − 断奶日 + 1），按天数加权，单位 g/天（kg × 1000）"
+  },
+  {
+   "name": "仔猪死亡数",
+   "unit": "头",
+   "row": null,
+   "granularity": "DAY",
+   "field": "pigletDeathCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "按当日计算，与月度第 77 行同一算法、区间取当天（D-0238）；当天没有这类业务时为空，比率不要跨日平均，月值请按月导出。月度口径：当月仔猪（含哺乳、未达标）死亡头数，按实际死亡日；未建档仔猪须先建档再录死亡"
+  },
+  {
+   "name": "育肥猪死亡数",
+   "unit": "头",
+   "row": null,
+   "granularity": "DAY",
+   "field": "fatteningDeathCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "按当日计算，与月度第 81 行同一算法、区间取当天（D-0238）；当天没有这类业务时为空，比率不要跨日平均，月值请按月导出。月度口径：当月死亡育肥猪 ÷ 当月平均育肥存栏"
+  },
+  {
+   "name": "育肥猪淘汰数",
+   "unit": "头",
+   "row": null,
+   "granularity": "DAY",
+   "field": "fatteningCullCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "按当日计算，与月度第 82 行同一算法、区间取当天（D-0238）；当天没有这类业务时为空，比率不要跨日平均，月值请按月导出。月度口径：当月淘汰育肥猪 ÷ 当月平均育肥存栏"
+  },
+  {
    "name": "疫苗头次数",
    "unit": "头",
    "row": null,

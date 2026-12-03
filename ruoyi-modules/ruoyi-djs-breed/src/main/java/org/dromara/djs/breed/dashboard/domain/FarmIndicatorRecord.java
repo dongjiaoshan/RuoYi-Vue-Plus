@@ -338,4 +338,23 @@ public class FarmIndicatorRecord extends TenantEntity {
 
     /** 其中按期分娩的批次数（分娩率分子）。 */
     private Integer cohortFarrowCount;
+
+    /** 死亡仔猪数（按死亡时猪型归群，与月表第 77 行同一计算）。 */
+    private Integer pigletDeathCount;
+
+    /** 死亡育肥猪数（与月表第 81 行分子同一计算）。 */
+    private Integer fatteningDeathCount;
+
+    /** 淘汰育肥猪数（与月表第 82 行分子同一计算）。 */
+    private Integer fatteningCullCount;
+
+    /** 出栏育肥猪（有断奶日期和断奶重）的出栏重 − 断奶重合计，kg。 */
+    private BigDecimal marketingNetGainKg;
+
+    /** 同一批猪的出栏日 − 断奶日 + 1 合计。 */
+    private Integer marketingGainDays;
+
+    /** 日增重 g/天（净增重 × 1000 ÷ 饲养天数）；没有可算的猪为 null。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal avgDailyGainGrams;
 }

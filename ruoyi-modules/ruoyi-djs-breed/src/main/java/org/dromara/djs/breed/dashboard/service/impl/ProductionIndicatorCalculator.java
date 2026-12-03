@@ -334,6 +334,11 @@ class ProductionIndicatorCalculator {
             from, to, litters, weaning.lactationThrough());
     }
 
+    /** 当日死淘按发生时的猪型归群；日表正在生成，不按「已有日表」过滤。 */
+    TerminalMeasures dailyTerminals(String tenantId, LocalDateTime from, LocalDateTime to) {
+        return terminalMeasures(tenantId, mapper.terminalEvents(tenantId, from, to, false), from, to, Map.of(), Map.of());
+    }
+
     TerminalMeasures annualTerminals(String tenantId, LocalDateTime from, LocalDateTime to) {
         return terminalMeasures(tenantId, mapper.terminalEvents(tenantId, from, to, true), from, to, Map.of(), Map.of());
     }

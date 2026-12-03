@@ -1036,7 +1036,8 @@ class ProductionIndicatorsMysqlTest {
         assertThat(year.rotationAverageDays()).isEqualTo(new BigDecimal("8.0")); // 种植 58
         assertThat(november.disasterPlotCount()).isEqualTo(1); // 种植 42
         assertThat(november.harvestPerformanceAmount()).isEqualByComparingTo("120"); // 种植 43
-        assertThat(november.harvestPerformancePerPerson()).isEqualTo(new BigDecimal("40.00")); // 种植 44
+        // 种植 44（D-0240）：采摘估算 80 元 ÷ 有采摘的 77、78 组月末人数之和（1 + 2）；月结绩效 120 只进第 43 行。
+        assertThat(november.harvestPerformancePerPerson()).isEqualTo(new BigDecimal("26.67"));
         assertThat(november.disasterLossArea()).isEqualTo(new BigDecimal("1.000")); // 种植 51
         assertThat(november.disasterLossYield()).isEqualTo(new BigDecimal("20.000")); // 种植 52
         assertThat(year.harvestPerformanceAmount()).isEqualByComparingTo("200"); // 种植 61

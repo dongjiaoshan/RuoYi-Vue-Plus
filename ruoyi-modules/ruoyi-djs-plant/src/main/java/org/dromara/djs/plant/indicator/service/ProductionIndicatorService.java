@@ -66,7 +66,10 @@ public class ProductionIndicatorService {
                 YearMonth.from(until.minusDays(1)).toString()));
         calculator.addDockReceipts(DockFirstInbound.match(source.selectDockDispatches(tenantId, until),
             source.selectDockReceipts(tenantId, until), yearStart));
-        calculator.addDailyPerformance(source.selectDailyPerformance(tenantId, first, last.plusDays(1)),
+        // 月度人均采摘绩效要整月的采摘估算，取数覆盖所涉月份全月（不超过 until）。
+        LocalDate performanceUntil = YearMonth.from(last).atEndOfMonth().plusDays(1);
+        calculator.addDailyPerformance(source.selectDailyPerformance(tenantId, first.withDayOfMonth(1),
+                performanceUntil.isBefore(until) ? performanceUntil : until),
             source.selectTeamMembers(tenantId, yearStart, until));
         for (LocalDate date = first; !date.isAfter(last); date = date.plusDays(1)) {
             indicators.upsertDaily(IdWorker.getId(), calculator.daily(date, captured.get(date)));

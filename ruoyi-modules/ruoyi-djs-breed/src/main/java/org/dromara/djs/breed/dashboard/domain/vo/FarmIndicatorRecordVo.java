@@ -240,4 +240,16 @@ public class FarmIndicatorRecordVo implements Serializable {
     private Integer mateLitterCount;
     /** 其中按期分娩的批次数（分娩率分子）。 */
     private Integer cohortFarrowCount;
+    /** 死亡仔猪数（与月表第 77 行同一计算）。 */
+    private Integer pigletDeathCount;
+    /** 死亡育肥猪数。 */
+    private Integer fatteningDeathCount;
+    /** 淘汰育肥猪数。 */
+    private Integer fatteningCullCount;
+    /** 出栏育肥猪净增重合计 kg。 */
+    private BigDecimal marketingNetGainKg;
+    /** 出栏育肥猪饲养天数合计。 */
+    private Integer marketingGainDays;
+    /** 日增重 g/天。 */
+    private BigDecimal avgDailyGainGrams;
 }
