@@ -22,7 +22,7 @@ public interface PlantPlanMapper extends BaseMapperPlus<PlantPlan, PlantPlanVo> 
     /**
      * 重算主表 4 个聚合字段（total_area / total_plot / earliest_harvestdate / last_harvestdate）。
      *
-     * <p>实现：直接 UPDATE plan 用子查询聚合 details。details.del_flag='0' 过滤软删行。</p>
+     * <p>按租户和计划查询有效明细，使重算使用 idx_plan 并将明细锁限制在该计划内。</p>
      *
      * <p>调用时机：</p>
      * <ul>
@@ -35,14 +35,16 @@ public interface PlantPlanMapper extends BaseMapperPlus<PlantPlan, PlantPlanVo> 
      */
     @Update("UPDATE t_plant_plant_plan p "
         + "LEFT JOIN ("
-        + "  SELECT plant_id, "
-        + "         SUM(plot_area) AS area, "
+        + "  SELECT pd.plant_id, "
+        + "         SUM(pd.plot_area) AS area, "
         + "         COUNT(1) AS cnt, "
-        + "         MIN(earliest_harvestdate) AS min_h, "
-        + "         MAX(last_harvestdate) AS max_h "
-        + "  FROM t_plant_plant_details "
-        + "  WHERE plant_id = #{planId} AND del_flag = '0' "
-        + "  GROUP BY plant_id"
+        + "         MIN(pd.earliest_harvestdate) AS min_h, "
+        + "         MAX(pd.last_harvestdate) AS max_h "
+        + "  FROM t_plant_plant_plan owner "
+        + "  JOIN t_plant_plant_details pd FORCE INDEX (idx_plan) "
+        + "    ON pd.tenant_id = owner.tenant_id AND pd.plant_id = owner.id "
+        + "  WHERE owner.id = #{planId} AND pd.del_flag = '0' "
+        + "  GROUP BY pd.plant_id"
         + ") d ON p.id = d.plant_id "
         + "SET p.total_area = COALESCE(d.area, 0), "
         + "    p.total_plot = COALESCE(d.cnt, 0), "
@@ -76,12 +78,14 @@ public interface PlantPlanMapper extends BaseMapperPlus<PlantPlan, PlantPlanVo> 
      */
     @Update("UPDATE t_plant_plant_plan p "
         + "LEFT JOIN ("
-        + "  SELECT plant_id, "
+        + "  SELECT pd.plant_id, "
         + "         COUNT(1) AS total, "
-        + "         SUM(plant_status = 'completed') AS done "
-        + "  FROM t_plant_plant_details "
-        + "  WHERE plant_id = #{planId} AND del_flag = '0' "
-        + "  GROUP BY plant_id"
+        + "         SUM(pd.plant_status = 'completed') AS done "
+        + "  FROM t_plant_plant_plan owner "
+        + "  JOIN t_plant_plant_details pd FORCE INDEX (idx_plan) "
+        + "    ON pd.tenant_id = owner.tenant_id AND pd.plant_id = owner.id "
+        + "  WHERE owner.id = #{planId} AND pd.del_flag = '0' "
+        + "  GROUP BY pd.plant_id"
         + ") d ON p.id = d.plant_id "
         + "SET p.plant_status = CASE "
         + "    WHEN d.total IS NULL OR d.total = 0 THEN 'pending' "

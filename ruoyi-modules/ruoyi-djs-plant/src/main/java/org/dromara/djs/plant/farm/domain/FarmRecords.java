@@ -45,7 +45,7 @@ public class FarmRecords extends TenantEntity {
     @TableId
     private Long id;
 
-    /** 业务码 FR+yyyyMMdd+4 位（inline mapper.selectMaxByDate）。 */
+    /** 业务码 FR+yyyyMMdd+4 位。 */
     private String recordNo;
 
     /** FK → {@code t_plant_plant_plan.id}；空地处理时为空。 */

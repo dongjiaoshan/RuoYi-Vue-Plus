@@ -56,6 +56,12 @@ public class PlantMonthTaskVo implements Serializable {
     /** 作物名称（如 白菜）。 */
     private String cropName;
 
+    /** 是否需要移栽：1 是，0 否。 */
+    private Integer needsTransplant;
+
+    /** 地块类型，nursery 为育苗地块。 */
+    private String plotType;
+
     /** 作物缩略图 OSS objectName（可空，前端回落统一占位图）。 */
     private String cropImg;
 

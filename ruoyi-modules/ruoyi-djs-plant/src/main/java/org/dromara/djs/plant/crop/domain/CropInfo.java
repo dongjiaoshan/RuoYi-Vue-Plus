@@ -40,6 +40,9 @@ public class CropInfo extends TenantEntity {
     /** 作物名称（例 白菜）。 */
     private String cropName;
 
+    /** 是否需要移栽：1 是，0 否。 */
+    private Integer needsTransplant;
+
     /** 缩略图 OSS objectName。 */
     private String cropImagePreview;
 

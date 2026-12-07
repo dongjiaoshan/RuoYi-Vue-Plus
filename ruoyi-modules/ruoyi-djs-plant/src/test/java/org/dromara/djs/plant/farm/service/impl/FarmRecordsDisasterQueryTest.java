@@ -6,6 +6,9 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.dromara.djs.common.image.service.ImageUrlResolver;
 import org.dromara.djs.plant.activity.service.IPlantActivityService;
+import org.dromara.djs.common.mapper.DjsUserExtMapper;
+import org.dromara.djs.common.encoder.IBizCodeGenerator;
+import org.dromara.djs.plant.farm.service.FarmRecordFields;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
@@ -37,6 +40,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
@@ -85,6 +89,9 @@ class FarmRecordsDisasterQueryTest {
     @Mock
     private org.dromara.djs.plant.plan.service.IPlantPlanService plantPlanService;
 
+    @Mock
+    private DjsUserExtMapper users;
+
     private FarmRecordsServiceImpl service;
 
     @BeforeAll
@@ -99,7 +106,8 @@ class FarmRecordsDisasterQueryTest {
 
     @BeforeEach
     void setUp() {
-        service = new FarmRecordsServiceImpl(baseMapper, plotInfoMapper, plotZoneMapper, cropInfoMapper, plantDetailsMapper, teamMapper, peopleMapper, imageUrlResolver, plantActivityService, teamLinkService, plantPlanService, idleIntervals);
+        service = new FarmRecordsServiceImpl(baseMapper, plotInfoMapper, plotZoneMapper, cropInfoMapper, plantDetailsMapper, teamMapper, peopleMapper, imageUrlResolver, plantActivityService, teamLinkService, plantPlanService, idleIntervals,
+            new FarmRecordFields(mock(IBizCodeGenerator.class), plotInfoMapper, cropInfoMapper), users);
     }
 
     private FarmRecordsVo buildDisasterVo() {

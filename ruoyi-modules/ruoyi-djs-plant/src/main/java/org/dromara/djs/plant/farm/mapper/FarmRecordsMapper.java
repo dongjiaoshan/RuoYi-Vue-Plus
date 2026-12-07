@@ -3,6 +3,7 @@ package org.dromara.djs.plant.farm.mapper;
 import com.baomidou.mybatisplus.annotation.InterceptorIgnore;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
@@ -17,18 +18,6 @@ import java.util.Map;
  * @since PLT-WORK-001
  */
 public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecordsVo> {
-
-    /**
-     * 取当日已生成 record_no 中序号最大值（用于 inline 业务码生成）。
-     *
-     * <p>format: {@code FRyyyyMMddNNNN}（NNNN 4 位序号）。本 mapper 直接取最大 record_no 字符串，
-     * 由 service 层提取后 4 位 + 1 拼下一个号。MySQL 字典排序对固定长度数字串正确。</p>
-     *
-     * @param prefix 期望 {@code FRyyyyMMdd}（service 拼好传入）
-     * @return 当日最大 record_no；当日 0 行时返 null
-     */
-    @Select("SELECT MAX(record_no) FROM t_plant_farm_records WHERE tenant_id = #{tenantId} AND record_no LIKE CONCAT(#{prefix}, '%')")
-    String selectMaxRecordNoByPrefix(@Param("tenantId") String tenantId, @Param("prefix") String prefix);
 
     /**
      * 按作物 + 农事类型聚合每个地块的「上次同类农事日期」（FIX-PLT-MP-WORK-BATCH-001 #2 多选页用）。
@@ -280,6 +269,7 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
              WHERE del_flag = '0'
                AND tenant_id = '1001'
                AND farm_by IS NOT NULL
+               AND farm_type NOT IN ('sowing', 'planting')
                AND plot_id IN
                <foreach collection="plotIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
           ) t
@@ -512,4 +502,13 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
          ORDER BY z.zone_name ASC
         """)
     List<Map<String, Object>> selectCropZoneCountsForRotation();
+
+    /** 只写备注，在并发人工更正时保留本轮读取后发生的改动。 */
+    @Update("""
+        UPDATE t_plant_farm_records SET remark = #{remark}
+        WHERE tenant_id = #{tenantId} AND id = #{id} AND del_flag = '0'
+          AND farm_type = 'harvest_start' AND CAST(remark AS BINARY) <=> CAST(#{previous} AS BINARY)
+        """)
+    int updateFirstHarvestRemark(@Param("tenantId") String tenantId, @Param("id") Long id,
+                                 @Param("previous") String previous, @Param("remark") String remark);
 }

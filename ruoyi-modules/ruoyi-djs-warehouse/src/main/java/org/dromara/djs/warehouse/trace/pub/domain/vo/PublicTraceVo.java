@@ -328,7 +328,7 @@ public class PublicTraceVo implements Serializable {
         private String workType;
         /** 农事类型中文名（字典 djs_farm_work_type 现取；字典无此码 → null，前端回落内置对照）。 */
         private String workTypeLabel;
-        /** 详情（备注）。 */
+        /** 公开农事不返回工人备注，保留字段兼容。 */
         private String detail;
         /** 记录人姓名（{@code operator_user_id} 翻译 nick_name；缺 → null）。 */
         private String operatorName;

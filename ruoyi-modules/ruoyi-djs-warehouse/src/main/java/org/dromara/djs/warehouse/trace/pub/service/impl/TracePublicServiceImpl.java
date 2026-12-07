@@ -28,6 +28,8 @@ import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.mapper.FarmRecordsMapper;
+import org.dromara.djs.plant.farm.service.FarmCycleService;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.organic.domain.CropOrganic;
 import org.dromara.djs.plant.organic.domain.PlotOrganic;
 import org.dromara.djs.plant.organic.mapper.CropOrganicMapper;
@@ -116,7 +118,7 @@ public class TracePublicServiceImpl
     private static final String DEFAULT_TENANT = "1001";
 
     /** Redis 缓存 key 前缀。 */
-    private static final String CACHE_PREFIX = "trace:public:singe-v3:";
+    private static final String CACHE_PREFIX = "trace:public:singe-v4:";
 
     /** 缓存 TTL（~10min）。 */
     private static final Duration CACHE_TTL = Duration.ofMinutes(10);
@@ -152,9 +154,8 @@ public class TracePublicServiceImpl
     /**
      * 果蔬农事记录不展示的类型（DENGBO row63）：采摘 / 采摘活动——追溯页只显真实农事工序，采摘另有节点。
      */
-    private static final Set<String> VEG_PLOT_RECORD_EXCLUDED = Set.of("harvest", "harvest_activity");
-    /** 农事类型「退茬」（djs_farm_type）：追溯页农事显示到这一茬的退茬为止（D-0155 ②）。 */
-    private static final String FARM_TYPE_ROTATION = "rotation";
+    private static final Set<String> VEG_PLOT_RECORD_EXCLUDED =
+        Set.of("rotation", "harvest", "harvest_end", "harvest_activity");
 
     /** 门店现场生码 remark 前缀（{@code TraceServiceImpl.buildOnsiteRemark} 写入）。 */
     private static final String ONSITE_REMARK_PREFIX = "现场生码";
@@ -191,6 +192,7 @@ public class TracePublicServiceImpl
     private final PlotInfoMapper plotInfoMapper;
     private final PlotZoneMapper plotZoneMapper;
     private final FarmRecordsMapper farmRecordsMapper;
+    private final FarmCycleService farmCycles;
     private final CropOrganicMapper cropOrganicMapper;
     private final PlotOrganicMapper plotOrganicMapper;
     /** 地块作物史：按 plot_id 查种植明细 + 作物名/图。 */
@@ -231,7 +233,8 @@ public class TracePublicServiceImpl
                                   PlantingRecordMapper plantingRecordMapper,
                                   ProductProductionMapper productProductionMapper,
                                   VegDisplayNameMapper vegDisplayNameMapper,
-                                  StockFlowMapper stockFlowMapper) {
+                                  StockFlowMapper stockFlowMapper,
+                                  FarmCycleService farmCycles) {
         super(baseMapper);
         this.traceEventMapper = traceEventMapper;
         this.productInfoMapper = productInfoMapper;
@@ -259,6 +262,7 @@ public class TracePublicServiceImpl
         this.productProductionMapper = productProductionMapper;
         this.vegDisplayNameMapper = vegDisplayNameMapper;
         this.stockFlowMapper = stockFlowMapper;
+        this.farmCycles = farmCycles;
     }
 
     @Override
@@ -777,27 +781,7 @@ public class TracePublicServiceImpl
                     vo.getProduct().setPlotName(plot.getPlotCode());
                 }
             }
-            // 地块农事（row63：过滤掉采摘 / 采摘活动，追溯页只显真实农事工序）。
-            // V7 row33 / D-0155 ②（甲方「显示到退茬」）：取本批那一茬种植日起、到这一茬退茬记录日（含）为止、
-            // 且早于下一茬种植的农事，按农事日期倒序。上一茬的翻耕/退茬、退茬后为下一茬做的整地、下一茬的农事
-            // 都与这批货无关；这一茬还没退茬 → 不设该上界（仍受下一茬种植日限制）。取不到的一端不截断。
-            LocalDate sowDate = resolveSowDate(code, planting, batchDate);
-            LocalDate nextSowDate = findNextSowDate(code.getPlotId(),
-                planting != null && planting.getHarvestDate() != null ? toLocalDate(planting.getHarvestDate()) : sowDate);
-            LocalDate rotationDate = findRotationDate(code.getPlotId(), sowDate, nextSowDate);
-            List<FarmRecords> records = farmRecordsMapper.selectList(
-                new LambdaQueryWrapper<FarmRecords>()
-                    .eq(FarmRecords::getPlotId, code.getPlotId())
-                    .notIn(FarmRecords::getFarmType, VEG_PLOT_RECORD_EXCLUDED)
-                    .ge(sowDate != null, FarmRecords::getFarmDate, sowDate)
-                    // 种植当天的退茬记录是上一茬的收尾，不算本茬农事
-                    .and(sowDate != null, w -> w.ne(FarmRecords::getFarmType, FARM_TYPE_ROTATION)
-                        .or().gt(FarmRecords::getFarmDate, sowDate))
-                    .le(rotationDate != null, FarmRecords::getFarmDate, rotationDate)
-                    .lt(nextSowDate != null, FarmRecords::getFarmDate, nextSowDate)
-                    .orderByDesc(FarmRecords::getFarmDate)
-                    .orderByDesc(FarmRecords::getId));
-            vo.setPlotRecords(toPlotRecordRows(records));
+            vo.setPlotRecords(toPlotRecordRows(findVegFarmRecords(code, planting, batchDate, sourceCropIds)));
             // 该地块历史种植作物（与农事记录并存）
             vo.setPlotCropHistory(buildPlotCropHistory(code.getPlotId()));
         } else {
@@ -986,7 +970,7 @@ public class TracePublicServiceImpl
     /**
      * 追溯作物当次种植日：仓库种植记录 plant_date；缺则取该地块同作物、开工日 ≤ 本批锚点的最近一条种植明细开工日；
      * 再缺用追溯码 采摘日 − 生长天数 推算；都没有返 null。
-     * 时间轴「种植」节点与农事记录起始日共用，保证页面上两处是同一天。
+     * 保留时间轴「种植」节点取日，供没有可识别茬的农事记录按日期回退。
      */
     private LocalDate resolveSowDate(TraceCode code, PlantingRecord planting, LocalDate batchDate) {
         LocalDate sowDate = planting != null ? toLocalDate(planting.getPlantDate()) : null;
@@ -1008,45 +992,45 @@ public class TracePublicServiceImpl
         return sowDate;
     }
 
-    /**
-     * 这一茬的退茬日（D-0155 ②）：该地块 {@code farm_type='rotation'} 且 {@code farm_date > 当次种植日}
-     * （且早于下一茬种植日）的最早一条农事日期。当次种植日未知时无法认定是哪一茬的退茬 → 返 null（不设上界）。
-     * 严格大于种植日：和本茬种植同一天的退茬记录是上一茬收尾，不能当成本茬的退茬把整茬农事吞掉。
-     */
-    private LocalDate findRotationDate(Long plotId, LocalDate sowDate, LocalDate nextSowDate) {
-        if (plotId == null || sowDate == null) {
-            return null;
+    private List<FarmRecords> findVegFarmRecords(TraceCode code, PlantingRecord planting, LocalDate batchDate,
+                                                 List<Long> sourceCropIds) {
+        String tenantId = StringUtils.isBlank(code.getTenantId()) ? DEFAULT_TENANT : code.getTenantId();
+        Long cropId = planting == null ? null : planting.getCropId();
+        var cycle = farmCycles.findForBatch(tenantId, code.getPlotId(), cropId, sourceCropIds, batchDate);
+        LocalDate cutoff = planting == null ? null : toLocalDate(planting.getHarvestDate());
+        if (cutoff == null) {
+            cutoff = batchDate;
         }
-        FarmRecords rotation = farmRecordsMapper.selectOne(
-            new LambdaQueryWrapper<FarmRecords>()
-                .eq(FarmRecords::getPlotId, plotId)
-                .eq(FarmRecords::getFarmType, FARM_TYPE_ROTATION)
-                .gt(FarmRecords::getFarmDate, sowDate)
-                .lt(nextSowDate != null, FarmRecords::getFarmDate, nextSowDate)
-                .orderByAsc(FarmRecords::getFarmDate)
-                .orderByAsc(FarmRecords::getId)
-                .last("limit 1"));
-        return rotation != null ? rotation.getFarmDate() : null;
-    }
-
-    /**
-     * 该地块在本茬之后的下一茬实际种植日：种植明细 begin_actualdate &gt; after 的最早一条；没有下一茬返 null。
-     * after 传本茬开始采摘日（仓库种植记录 harvest_date，缺则本茬种植日）——同一茬里套种 / 分批补种的明细
-     * 都在开始采摘之前，不能当成下一茬把本茬农事截掉。
-     * 取种植明细而非仓库种植记录：后者在开始采摘后才写入，下一茬刚种下还没采时查不到。
-     */
-    private LocalDate findNextSowDate(Long plotId, LocalDate after) {
-        if (plotId == null || after == null) {
-            return null;
+        List<FarmRecords> rows;
+        if (cycle != null) {
+            LocalDate firstHarvest = cycle.records().stream()
+                .filter(row -> FarmLifecycleRecordService.HARVEST_START.equals(row.getFarmType()))
+                .map(FarmRecords::getFarmDate).min(LocalDate::compareTo).orElse(cycle.detail().getBeginHarvestdate());
+            if (firstHarvest != null) {
+                cutoff = firstHarvest;
+            }
+            rows = cycle.records();
+        } else {
+            LocalDate sowDate = resolveSowDate(code, planting, batchDate);
+            var query = new LambdaQueryWrapper<FarmRecords>()
+                .eq(FarmRecords::getPlotId, code.getPlotId())
+                .eq(FarmRecords::getTenantId, tenantId)
+                .notIn(FarmRecords::getFarmType, VEG_PLOT_RECORD_EXCLUDED)
+                .ge(sowDate != null, FarmRecords::getFarmDate, sowDate)
+                .le(cutoff != null, FarmRecords::getFarmDate, cutoff);
+            if (!sourceCropIds.isEmpty()) {
+                query.and(w -> w.isNull(FarmRecords::getCropId).or().in(FarmRecords::getCropId, sourceCropIds));
+            }
+            rows = farmRecordsMapper.selectList(query);
         }
-        PlantDetails next = plantDetailsMapper.selectOne(
-            new LambdaQueryWrapper<PlantDetails>()
-                .eq(PlantDetails::getPlotId, plotId)
-                .gt(PlantDetails::getBeginActualdate, after)
-                .orderByAsc(PlantDetails::getBeginActualdate)
-                .orderByAsc(PlantDetails::getId)
-                .last("limit 1"));
-        return next != null ? next.getBeginActualdate() : null;
+        LocalDate lastDate = cutoff;
+        return rows.stream()
+            .filter(row -> !VEG_PLOT_RECORD_EXCLUDED.contains(row.getFarmType()))
+            .filter(row -> lastDate == null || !row.getFarmDate().isAfter(lastDate))
+            .sorted(Comparator.comparing(FarmRecords::getFarmDate).reversed()
+                .thenComparing(row -> !FarmLifecycleRecordService.HARVEST_START.equals(row.getFarmType()))
+                .thenComparing(FarmRecords::getId, Comparator.nullsLast(Comparator.reverseOrder())))
+            .toList();
     }
 
     /** 打包时刻：produce_time 优先，缺则 produce_date；无打包记录返 null。 */
@@ -1059,8 +1043,7 @@ public class TracePublicServiceImpl
 
     /**
      * 本追溯码这一批的日期锚点：本批采摘入库日（D-0119）→ 打包日 → 追溯码采摘日；都没有返 null。
-     * 用来认定「当次种植」是哪一茬（同一地块多茬时不能取最新一茬，否则上一茬的码会套上下一茬的种植日），
-     * 农事记录的截止日另按这一茬的退茬日认定（见 findRotationDate）。
+     * 用于确定本批对应的种植茬次，避免把同一地块下一茬的种植日期套到上一茬的追溯码上。
      */
     private LocalDate resolveBatchDate(TraceCode code, LocalDateTime harvestInbound, Date packTime) {
         if (harvestInbound != null) {
@@ -1295,7 +1278,6 @@ public class TracePublicServiceImpl
             PublicTraceVo.PlotRecordRow row = new PublicTraceVo.PlotRecordRow();
             row.setDate(r.getFarmDate());
             row.setWorkType(r.getFarmType());
-            row.setDetail(r.getRemark());
             row.setOperatorName(r.getOperatorUserId() == null ? null : nameMap.get(r.getOperatorUserId()));
             rows.add(row);
         }

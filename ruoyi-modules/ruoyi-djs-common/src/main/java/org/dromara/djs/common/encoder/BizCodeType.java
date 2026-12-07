@@ -151,5 +151,8 @@ public enum BizCodeType {
      * 换掉原来 inline 的「VO+时间戳+4位随机」——那个随机后缀是为了防并发撞号（{@code batch_no} 无唯一约束），
      * 走生成器后并发安全由 Redisson 锁 + 序号表 UNIQUE 双保护，不再需要。</p>
      */
-    VEG_OUT_NO
+    VEG_OUT_NO,
+
+    /** 农事记录号（每日重置），格式 {@code FR{yyyyMMdd}{seq4}}。 */
+    FARM_RECORD_NO
 }

@@ -32,6 +32,9 @@ public class CropInfoBo extends BaseEntity {
     @Size(max = 64, message = "{plant.crop.name.size}")
     private String cropName;
 
+    /** 是否需要移栽：1 是，0 否。 */
+    private Integer needsTransplant;
+
     @Size(max = 512, message = "{plant.crop.image.size}")
     private String cropImagePreview;
 

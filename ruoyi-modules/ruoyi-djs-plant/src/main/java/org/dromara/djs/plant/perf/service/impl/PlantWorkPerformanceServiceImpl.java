@@ -242,6 +242,9 @@ public class PlantWorkPerformanceServiceImpl
         farmQuery.setFarmDateEnd(month.atEndOfMonth());
         List<PerfDetailFarmExportVo> farmRows = new ArrayList<>();
         for (FarmRecordsVo record : farmRecordsService.queryList(farmQuery)) {
+            if ("sowing".equals(record.getFarmType()) || "planting".equals(record.getFarmType())) {
+                continue;
+            }
             PerfDetailFarmExportVo vo = new PerfDetailFarmExportVo();
             vo.setRecordNo(record.getRecordNo());
             vo.setFarmType(record.getFarmType());

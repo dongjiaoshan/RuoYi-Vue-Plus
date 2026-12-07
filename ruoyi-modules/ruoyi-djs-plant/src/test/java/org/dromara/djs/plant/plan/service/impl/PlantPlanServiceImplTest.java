@@ -14,6 +14,8 @@ import org.dromara.djs.common.encoder.BizCodeType;
 import org.dromara.djs.common.encoder.IBizCodeGenerator;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
+import org.dromara.djs.plant.farm.domain.FarmRecords;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
 import org.dromara.djs.plant.plan.domain.PlantPlan;
 import org.dromara.djs.plant.plan.domain.bo.PlantDetailAdjustBo;
@@ -42,6 +44,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -59,6 +62,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -106,6 +110,9 @@ class PlantPlanServiceImplTest {
     @Mock
     private org.dromara.djs.plant.team.service.PlantTeamLinkService teamLinkService;
 
+    @Mock
+    private FarmLifecycleRecordService lifecycleRecords;
+
     private PlantPlanServiceImpl service;
 
     /**
@@ -124,7 +131,8 @@ class PlantPlanServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new PlantPlanServiceImpl(planMapper, detailsMapper, cropMapper, plotMapper, zoneMapper, teamMapper, bizCodeGenerator, teamLinkService, idleIntervals);
+        service = new PlantPlanServiceImpl(planMapper, detailsMapper, cropMapper, plotMapper, zoneMapper, teamMapper, bizCodeGenerator, teamLinkService, idleIntervals, lifecycleRecords,
+            TransactionOperations.withoutTransaction());
     }
 
     @Test
@@ -217,6 +225,59 @@ class PlantPlanServiceImplTest {
     }
 
     @Test
+    @DisplayName("updateByBo: 先锁计划行，再读计划和明细")
+    void updateLocksPlanBeforeReading() {
+        PlantPlan existing = new PlantPlan();
+        existing.setId(1L);
+        existing.setCropId(100L);
+        when(planMapper.selectById(1L)).thenReturn(existing);
+        when(cropMapper.selectById(100L)).thenReturn(mockCrop(100L, 60, 90, BigDecimal.TEN));
+        PlantPlanUpdateBo bo = new PlantPlanUpdateBo();
+        bo.setId(1L);
+        bo.setDetails(List.of());
+
+        service.updateByBo(bo);
+
+        ArgumentCaptor<LambdaQueryWrapper<PlantPlan>> lock = ArgumentCaptor.captor();
+        var order = inOrder(planMapper, detailsMapper);
+        order.verify(planMapper).selectList(lock.capture());
+        order.verify(planMapper).selectById(1L);
+        order.verify(detailsMapper).selectList(any());
+        assertThat(lock.getValue().getCustomSqlSegment()).endsWith("FOR UPDATE");
+    }
+
+    @Test
+    void updateStartedDetailWithoutPlantTeamUsesExistingPatchBehavior() {
+        PlantPlan existing = new PlantPlan();
+        existing.setId(1L);
+        existing.setCropId(100L);
+        existing.setPlantStatus("ongoing");
+        PlantDetails detail = plantedDetail();
+        detail.setPlotId(10L);
+        detail.setPlantBy(7L);
+        when(planMapper.selectById(1L)).thenReturn(existing);
+        when(cropMapper.selectById(100L)).thenReturn(mockCrop(100L, 60, 90, BigDecimal.TEN));
+        when(plotMapper.selectByIds(any())).thenReturn(List.of(mockPlot(10L, BigDecimal.ONE)));
+        when(detailsMapper.selectList(any())).thenReturn(List.of(detail), List.of());
+
+        PlantDetailInputBo input = mockInput(10L, 5, "05");
+        input.setId(detail.getId());
+        input.setHarvestBy(8L);
+        PlantPlanUpdateBo bo = new PlantPlanUpdateBo();
+        bo.setId(1L);
+        bo.setDetails(List.of(input));
+
+        service.updateByBo(bo);
+
+        ArgumentCaptor<PlantDetails> patch = ArgumentCaptor.forClass(PlantDetails.class);
+        verify(detailsMapper).updateById(patch.capture());
+        assertThat(patch.getValue().getPlantBy()).isNull();
+        assertThat(patch.getValue().getHarvestBy()).isEqualTo(8L);
+        verify(detailsMapper, never()).update(any(), any(Wrapper.class));
+        verify(lifecycleRecords, never()).adjustPlanting(any(), any(), any());
+    }
+
+    @Test
     @DisplayName("deleteWithValidByIds: 关联明细已 begin_actualdate 抛 ServiceException")
     void deleteRejectedWhenStarted() {
         when(detailsMapper.selectCount(any(Wrapper.class))).thenReturn(2L);
@@ -292,6 +353,7 @@ class PlantPlanServiceImplTest {
     void finishPlantOneStep() {
         PlantDetails d1 = new PlantDetails();   // 待种植：begin 空 → 一步完成时补 begin/班组/窗口/plot_status
         d1.setId(11L);
+        d1.setPlantId(1L);
         d1.setPlotId(101L);
         d1.setCropId(30L);
         d1.setBeginActualdate(null);
@@ -314,8 +376,67 @@ class PlantPlanServiceImplTest {
         int affected = service.finishPlant(bo);
 
         assertThat(affected).isEqualTo(1);   // 仅 d1 完成（d2 已完成跳过）
+        verify(teamLinkService).syncLockedDetailTeams(11L, "plant", List.of(7L));
+        verify(lifecycleRecords).record(d1, "planting", bo.getEndActualdate(), List.of(7L), null, null);
+        verify(lifecycleRecords, never()).record(eq(d2), any(), any(), any(), any(), any());
         verify(plotMapper).update(isNull(), any(Wrapper.class));   // 待种植地块一步落地补 plot_status=2
         verify(idleIntervals).recordAfterPlotWrite(Set.of(101L), bo.getEndActualdate(), "plant_finish");
+        var order = inOrder(detailsMapper, planMapper);
+        order.verify(detailsMapper).selectList(any());
+        order.verify(planMapper).selectList(any());
+        order.verify(detailsMapper).selectList(any());
+        order.verify(planMapper).recalcPlanStatus(1L);
+        order.verify(planMapper).recalcAggregates(1L);
+    }
+
+    @Test
+    void finishTransplantedCropWritesBothDatesOnField() {
+        var bo = finishRequestForTransplant("field");
+        bo.setSowDate(bo.getEndActualdate().minusDays(6));
+        assertThat(service.finishPlant(bo)).isEqualTo(1);
+        verify(lifecycleRecords).record(any(PlantDetails.class), eq("sowing"), eq(bo.getSowDate()),
+            eq(List.of(7L, 8L)), isNull(), isNull());
+        verify(lifecycleRecords).record(any(PlantDetails.class), eq("planting"), eq(bo.getEndActualdate()),
+            eq(List.of(7L, 8L)), isNull(), isNull());
+    }
+
+    @Test
+    void finishTransplantedCropInNurseryWritesOnlySowing() {
+        var bo = finishRequestForTransplant("nursery");
+        assertThat(service.finishPlant(bo)).isEqualTo(1);
+        verify(lifecycleRecords).record(any(PlantDetails.class), eq("sowing"), eq(bo.getEndActualdate()),
+            eq(List.of(7L, 8L)), isNull(), isNull());
+        verify(lifecycleRecords, never()).record(any(), eq("planting"), any(), any(), any(), any());
+    }
+
+    @Test
+    void finishTransplantedCropOnFieldValidatesBeforeWriting() {
+        var bo = finishRequestForTransplant("field");
+        assertThatThrownBy(() -> service.finishPlant(bo)).hasMessageContaining("请选择播种日期");
+        bo.setSowDate(bo.getEndActualdate().plusDays(1));
+        assertThatThrownBy(() -> service.finishPlant(bo)).hasMessageContaining("种植日期不能早于播种日期");
+        verify(detailsMapper, never()).update(isNull(), any(Wrapper.class));
+        verify(lifecycleRecords, never()).record(any(), any(), any(), any(), any(), any());
+    }
+
+    private PlantFinishBo finishRequestForTransplant(String plotType) {
+        PlantDetails detail = plantedDetail();
+        detail.setBeginActualdate(null);
+        detail.setEndActualdate(null);
+        detail.setPlantStatus("pending");
+        when(detailsMapper.selectList(any())).thenReturn(List.of(detail));
+        CropInfo crop = mockCrop(30L, 60, 90, new BigDecimal("2000.000"));
+        crop.setNeedsTransplant(1);
+        when(cropMapper.selectByIds(any())).thenReturn(List.of(crop));
+        PlotInfo plot = mockPlot(detail.getPlotId(), BigDecimal.ONE);
+        plot.setPlotType(plotType);
+        when(plotMapper.selectByIds(any())).thenReturn(List.of(plot));
+        PlantFinishBo bo = new PlantFinishBo();
+        bo.setDetailIds(List.of(detail.getId()));
+        bo.setEndActualdate(LocalDate.of(2026, 6, 18));
+        bo.setPlantBy(7L);
+        bo.setPlantByIds(List.of(7L, 8L));
+        return bo;
     }
 
     @Test
@@ -326,10 +447,18 @@ class PlantPlanServiceImplTest {
         when(detailsMapper.selectList(any())).thenReturn(List.of(source));
         when(plotMapper.selectByIds(List.of(102L))).thenReturn(List.of(target));
         LocalDate farmDate = LocalDate.of(2026, 9, 1);
+        FarmRecords transplant = new FarmRecords();
+        transplant.setId(901L);
+        transplant.setFarmDate(farmDate.minusDays(3));
+        transplant.setFarmBy(8L);
+        when(lifecycleRecords.firstTransplants(1L, 101L, 30L, List.of(102L))).thenReturn(Map.of(102L, transplant));
+        when(teamLinkService.farmTeamIds(List.of(901L))).thenReturn(Map.of(901L, List.of(8L, 9L)));
 
         assertThat(service.materializeTransplantTargets(1L, 101L, 30L, List.of(102L), farmDate)).isEqualTo(1);
         verify(plotMapper).update(isNull(), any(Wrapper.class));
         verify(idleIntervals).recordAfterPlotWrite(List.of(102L), farmDate, "transplant_target");
+        verify(lifecycleRecords).record(any(PlantDetails.class), eq("planting"), eq(farmDate.minusDays(3)),
+            eq(List.of(8L, 9L)), isNull(), isNull());
     }
 
     // ============================================================
@@ -501,7 +630,7 @@ class PlantPlanServiceImplTest {
     @Test
     @DisplayName("adjust 分支①改回待种植: 明细回 pending + 清种植/采摘日期 + 清班组 + 地块回空闲")
     void adjustRevertToPending() {
-        when(detailsMapper.selectById(11L)).thenReturn(plantedDetail());
+        when(detailsMapper.selectOne(any())).thenReturn(plantedDetail());
         when(detailsMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
         when(detailsMapper.selectCount(any())).thenReturn(0L);   // 该地块无其它在种明细 → 释放地块
         when(plotMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
@@ -524,6 +653,7 @@ class PlantPlanServiceImplTest {
         verify(teamLinkService).syncDetailTeams(eq(11L), eq("plant"), eq(Collections.emptyList()));
         verify(plotMapper).update(isNull(), any(Wrapper.class));
         verify(idleIntervals).recordAfterPlotWrite(101L, null, "plant_revert");
+        verify(lifecycleRecords).removePlanting(11L);
         verify(planMapper).recalcAggregates(1L);
         verify(planMapper).recalcPlanStatus(1L);
     }
@@ -533,7 +663,7 @@ class PlantPlanServiceImplTest {
     void adjustRevertRejectedWhenPicked() {
         PlantDetails d = plantedDetail();
         d.setHarvestStatus("picking");
-        when(detailsMapper.selectById(11L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
 
         PlantDetailAdjustBo bo = new PlantDetailAdjustBo();
         bo.setDetailId(11L);
@@ -550,7 +680,7 @@ class PlantPlanServiceImplTest {
     void adjustDateRejectedWhenPicking() {
         PlantDetails d = plantedDetail();
         d.setHarvestStatus("picking");
-        when(detailsMapper.selectById(11L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
 
         PlantDetailAdjustBo bo = new PlantDetailAdjustBo();
         bo.setDetailId(11L);
@@ -568,7 +698,7 @@ class PlantPlanServiceImplTest {
     void adjustTeamRejectedWhenHasYield() {
         PlantDetails d = plantedDetail();
         d.setActualYield(new BigDecimal("12.500"));
-        when(detailsMapper.selectById(11L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
 
         PlantDetailAdjustBo bo = new PlantDetailAdjustBo();
         bo.setDetailId(11L);
@@ -584,7 +714,7 @@ class PlantPlanServiceImplTest {
     @Test
     @DisplayName("adjust 分支②改种植日期: 回写 begin_actualdate + 按 crop cycle 重算采摘窗口 + change_type=后台调整")
     void adjustChangePlantDate() {
-        when(detailsMapper.selectById(11L)).thenReturn(plantedDetail());
+        when(detailsMapper.selectOne(any())).thenReturn(plantedDetail());
         when(detailsMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
         when(cropMapper.selectById(30L)).thenReturn(mockCrop(30L, 60, 90, new BigDecimal("2000.000")));
         stubCurrentPlantTeams(7L);
@@ -598,6 +728,11 @@ class PlantPlanServiceImplTest {
 
         assertThat(service.adjustPlantedDetail(bo)).isEqualTo(1);
 
+        var order = inOrder(detailsMapper, planMapper);
+        order.verify(detailsMapper).selectOne(any());
+        order.verify(planMapper).selectList(any());
+        order.verify(detailsMapper).selectOne(any());
+
         Map<String, Object> set = captureDetailUpdateSet();
         assertThat(set).containsEntry("begin_actualdate", LocalDate.of(2026, 5, 10));
         assertThat(set).containsEntry("earliest_harvestdate", LocalDate.of(2026, 7, 9));    // 5/10 + 60d
@@ -607,12 +742,13 @@ class PlantPlanServiceImplTest {
         // 采摘窗口变了 → 主表聚合重算；状态没变，不重算 plant_status
         verify(planMapper).recalcAggregates(1L);
         verify(planMapper, never()).recalcPlanStatus(any());
+        verify(lifecycleRecords).adjustPlanting(11L, bo.getBeginActualdate(), null);
     }
 
     @Test
     @DisplayName("adjust 分支③仅改班组: 只动 plant_by + 中间表，不碰日期/采摘窗口，change_type=后台班组调整")
     void adjustChangeTeamOnly() {
-        when(detailsMapper.selectById(11L)).thenReturn(plantedDetail());
+        when(detailsMapper.selectOne(any())).thenReturn(plantedDetail());
         when(detailsMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
         stubCurrentPlantTeams(7L);
         stubTeamsExist(8L, 9L);
@@ -630,6 +766,7 @@ class PlantPlanServiceImplTest {
         assertThat(set).containsEntry("change_type", "admin_team");
         assertThat(set.keySet()).doesNotContain("begin_actualdate", "earliest_harvestdate", "last_harvestdate", "plant_status");
         verify(teamLinkService).syncDetailTeams(eq(11L), eq("plant"), eq(List.of(8L, 9L)));
+        verify(lifecycleRecords).adjustPlanting(11L, null, List.of(8L, 9L));
         // 仅改班组不影响任何派生聚合
         verify(planMapper, never()).recalcAggregates(any());
         verify(planMapper, never()).recalcPlanStatus(any());
@@ -638,7 +775,7 @@ class PlantPlanServiceImplTest {
     @Test
     @DisplayName("adjust 分支④三项都没变: 直接返 0，不写库、不留任何变更痕迹")
     void adjustNoChangeIsNoop() {
-        when(detailsMapper.selectById(11L)).thenReturn(plantedDetail());
+        when(detailsMapper.selectOne(any())).thenReturn(plantedDetail());
         stubCurrentPlantTeams(7L);
         stubTeamsExist(7L);
 
@@ -662,7 +799,7 @@ class PlantPlanServiceImplTest {
     void adjustRejectsNotPlantedDetail() {
         PlantDetails d = plantedDetail();
         d.setBeginActualdate(null);
-        when(detailsMapper.selectById(11L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
 
         PlantDetailAdjustBo bo = new PlantDetailAdjustBo();
         bo.setDetailId(11L);

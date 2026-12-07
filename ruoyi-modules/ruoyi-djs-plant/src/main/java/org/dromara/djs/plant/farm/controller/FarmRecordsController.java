@@ -9,6 +9,7 @@ import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.common.web.core.BaseController;
 import org.dromara.djs.plant.farm.domain.query.FarmRecordsQuery;
+import org.dromara.djs.plant.farm.domain.vo.FarmRecordsExportVo;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
 import org.dromara.djs.plant.farm.service.IFarmRecordsService;
 import org.springframework.validation.annotation.Validated;
@@ -48,8 +49,8 @@ public class FarmRecordsController extends BaseController {
     @SaCheckPermission("djs:plant:farm:export")
     @PostMapping("/export")
     public void export(FarmRecordsQuery query, HttpServletResponse response) {
-        List<FarmRecordsVo> list = farmRecordsService.queryList(query);
-        ExcelUtil.exportExcel(list, "农事记录", FarmRecordsVo.class, response);
+        var list = farmRecordsService.queryList(query).stream().map(FarmRecordsExportVo::from).toList();
+        ExcelUtil.exportExcel(list, "农事记录", FarmRecordsExportVo.class, response);
     }
 
     /** 详情。 */

@@ -21,6 +21,8 @@ import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.mapper.FarmRecordsMapper;
+import org.dromara.djs.plant.farm.service.FarmCycleCalculator.Cycle;
+import org.dromara.djs.plant.farm.service.FarmCycleService;
 import org.dromara.djs.plant.organic.domain.CropOrganic;
 import org.dromara.djs.plant.organic.mapper.CropOrganicMapper;
 import org.dromara.djs.plant.organic.mapper.PlotOrganicMapper;
@@ -129,6 +131,7 @@ class TracePublicServiceImplTest {
     @Mock private PlotInfoMapper plotInfoMapper;
     @Mock private PlotZoneMapper plotZoneMapper;
     @Mock private FarmRecordsMapper farmRecordsMapper;
+    @Mock private FarmCycleService farmCycles;
     @Mock private CropOrganicMapper cropOrganicMapper;
     @Mock private PlotOrganicMapper plotOrganicMapper;
     @Mock private PlantDetailsMapper plantDetailsMapper;
@@ -194,7 +197,7 @@ class TracePublicServiceImplTest {
             pigMapper, pigGrowthMapper, pigMarketingMapper, pigReceptionMapper, medRecordMapper, medicineMapper, sowDetailService,
             plotInfoMapper, plotZoneMapper, farmRecordsMapper, cropOrganicMapper, plotOrganicMapper,
             plantDetailsMapper, cropInfoMapper,
-            plantingRecordMapper, productProductionMapper, vegDisplayNameMapper, stockFlowMapper));
+            plantingRecordMapper, productProductionMapper, vegDisplayNameMapper, stockFlowMapper, farmCycles));
         doReturn(null).when(service).readCache(anyString());       // 缓存恒未命中 → 每次走聚合
         doNothing().when(service).writeCache(anyString(), any());  // 写缓存 no-op
         // TenantHelper.ignore(Supplier) → 直接执行 supplier
@@ -577,6 +580,7 @@ class TracePublicServiceImplTest {
         assertThat(vo.getPlot().getArea()).isEqualTo("2.5");
         assertThat(vo.getPlotRecords()).hasSize(1);
         assertThat(vo.getPlotRecords().get(0).getWorkType()).isEqualTo("transplant");
+        assertThat(vo.getPlotRecords().get(0).getDetail()).isNull();
         assertThat(vo.getPlotRecords().get(0).getOperatorName()).isEqualTo("王五");
         assertThat(vo.getOrganicCerts()).hasSize(1);
         assertThat(vo.getOrganicCerts().get(0).getImageUrl()).isEqualTo("http://oss/cert-8001.jpg");
@@ -612,9 +616,11 @@ class TracePublicServiceImplTest {
         when(plotInfoMapper.selectById(PLOT_ID)).thenReturn(plot);
 
         FarmRecords pest = new FarmRecords();
-        pest.setFarmDate(LocalDate.of(2026, 5, 1));
+        pest.setId(1L);
+        pest.setFarmDate(LocalDate.of(2026, 5, 2));
         pest.setFarmType("pest_control");
         FarmRecords unknown = new FarmRecords();
+        unknown.setId(0L);
         unknown.setFarmDate(LocalDate.of(2026, 5, 2));
         unknown.setFarmType("legacy_code");
         when(farmRecordsMapper.selectList(any(Wrapper.class))).thenReturn(List.of(pest, unknown));
@@ -710,128 +716,107 @@ class TracePublicServiceImplTest {
     }
 
     @Test
-    @DisplayName("veg 码农事记录：本批那一茬种植日起、到本批采摘日为止的农事，按农事日期倒序（V7 row33）")
     @SuppressWarnings("unchecked")
-    void getByProduceCode_veg_plotRecordsWithinBatchDesc() {
-        TraceCode code = new TraceCode();
-        code.setProduceCode(VEG_CODE);
-        code.setCodeType("veg");
-        code.setProductId(PRODUCT_ID);
-        code.setPlotId(PLOT_ID);
-        when(traceCodeMapper.selectOne(any(Wrapper.class))).thenReturn(code);
-
-        PlotInfo plot = new PlotInfo();
-        plot.setId(PLOT_ID);
-        plot.setPlotCode("东区3号地块");
-        when(plotInfoMapper.selectById(PLOT_ID)).thenReturn(plot);
-
-        // 本批打包 9/20（无领用流水 → 锚点退到打包日）
-        ProductProduction pack = new ProductProduction();
-        pack.setTraceCode(VEG_CODE);
-        pack.setProduceTime(java.sql.Timestamp.valueOf(LocalDateTime.of(2026, 9, 20, 9, 0)));
-        when(productProductionMapper.selectOne(any(Wrapper.class))).thenReturn(pack);
-
-        PlantingRecord planting = new PlantingRecord();
-        planting.setPlotId(PLOT_ID);
-        planting.setPlantDate(java.sql.Date.valueOf(LocalDate.of(2026, 9, 1)));
-        planting.setHarvestDate(java.sql.Date.valueOf(LocalDate.of(2026, 9, 15)));
-        ArgumentCaptor<Wrapper<PlantingRecord>> plantingCaptor = ArgumentCaptor.forClass(Wrapper.class);
-        when(plantingRecordMapper.selectOne(plantingCaptor.capture())).thenReturn(planting);
-
-        // 同茬 9/5 补种的明细不算下一茬：下一茬只认本茬开始采摘（9/15）之后种下的
-        ArgumentCaptor<Wrapper<PlantDetails>> detailCaptor = ArgumentCaptor.forClass(Wrapper.class);
-        when(plantDetailsMapper.selectOne(detailCaptor.capture())).thenReturn(null);
+    void vegFarmRecordsFallBackToSowAndHarvestDatesWhenCycleMissing() {
+        LocalDate sow = LocalDate.of(2026, 9, 1);
+        LocalDate harvest = LocalDate.of(2026, 9, 15);
+        stubVegFarmBatch(sow, harvest, harvest.plusDays(5));
 
         ArgumentCaptor<Wrapper<FarmRecords>> captor = ArgumentCaptor.forClass(Wrapper.class);
-        when(farmRecordsMapper.selectList(captor.capture())).thenReturn(List.of());
+        when(farmRecordsMapper.selectList(captor.capture())).thenReturn(List.of(
+            farm(10, "weed", sow), farm(11, "rotation", harvest), farm(12, "irrigation", harvest.plusDays(1))));
 
-        service.getByProduceCode(VEG_CODE);
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
 
-        LambdaQueryWrapper<PlantingRecord> plantingQuery = (LambdaQueryWrapper<PlantingRecord>) plantingCaptor.getAllValues().get(0);
-        assertThat(plantingQuery.getSqlSegment()).contains("harvest_date <=").containsPattern("ORDER BY harvest_date DESC");
-        assertThat(plantingQuery.getParamNameValuePairs()).containsValue(LocalDate.of(2026, 9, 20));
-
-        assertThat(detailCaptor.getAllValues())
-            .map(w -> (LambdaQueryWrapper<PlantDetails>) w)
-            .anySatisfy(w -> {
-                assertThat(w.getSqlSegment()).contains("begin_actualdate >");
-                assertThat(w.getParamNameValuePairs()).containsValue(LocalDate.of(2026, 9, 15));
-            });
-
-        // D-0155 ②：这一茬还没退茬 → 不再截到本批锚点日（9/20），只受种植日下界（无下一茬时无上界）
-        LambdaQueryWrapper<FarmRecords> wrapper = (LambdaQueryWrapper<FarmRecords>) captor.getValue();
-        String sql = wrapper.getSqlSegment();
-        assertThat(sql).contains("farm_date >=").doesNotContain("farm_date <=");
-        assertThat(sql).containsPattern("ORDER BY farm_date DESC\\s*,\\s*id DESC");
-        assertThat(wrapper.getParamNameValuePairs())
-            .containsValue(LocalDate.of(2026, 9, 1))
-            .doesNotContainValue(LocalDate.of(2026, 9, 20));
+        var wrapper = (LambdaQueryWrapper<FarmRecords>) captor.getValue();
+        assertThat(wrapper.getSqlSegment()).contains("farm_date >=", "farm_date <=");
+        assertThat(wrapper.getParamNameValuePairs()).containsValue(sow).containsValue(harvest);
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType)
+            .containsExactly("weed");
     }
 
     @Test
-    @DisplayName("veg 码农事记录显示到这一茬的退茬日（含）且早于下一茬种植：种植 7/10 · 采摘 8/15 · 退茬 8/24 · 下一茬 8/25（D-0155 ②）")
-    @SuppressWarnings("unchecked")
-    void getByProduceCode_veg_plotRecordsUpToRotationOfThisCrop() {
+    void vegFarmRecordsUseCycleAndFirstHarvestWithoutChangingTimeline() {
+        LocalDate sow = LocalDate.of(2026, 7, 10);
+        LocalDate timelineHarvest = LocalDate.of(2026, 8, 15);
+        LocalDate harvestStart = timelineHarvest.minusDays(3);
+        LocalDate batch = timelineHarvest.plusDays(1);
+        stubVegFarmBatch(sow, timelineHarvest, batch);
+
+        PublicTraceVo baseline = service.getByProduceCode(VEG_CODE);
+        PlantDetails detail = new PlantDetails();
+        detail.setId(11L);
+        detail.setCropId(MATERIAL_ID);
+        detail.setBeginHarvestdate(timelineHarvest.minusDays(1));
+        when(farmCycles.findForBatch("1001", PLOT_ID, MATERIAL_ID, List.of(), batch)).thenReturn(
+            new Cycle(detail, sow, null, sow.minusDays(2), harvestStart.plusDays(10), List.of(
+                farm(1, "tillage_break", sow.minusDays(2)), farm(2, "sowing", sow),
+                farm(3, "harvest_start", harvestStart), farm(4, "weed", harvestStart),
+                farm(5, "pest_control", harvestStart.plusDays(1)), farm(6, "rotation", harvestStart),
+                farm(7, "harvest", harvestStart), farm(8, "harvest_end", harvestStart),
+                farm(9, "harvest_activity", harvestStart))));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType)
+            .containsExactly("harvest_start", "weed", "sowing", "tillage_break");
+        assertThat(result.getPlotRecords()).allSatisfy(row -> assertThat(row.getDetail()).isNull());
+        assertThat(result.getTimeline()).usingRecursiveComparison().isEqualTo(baseline.getTimeline());
+        assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceTime)
+            .contains(sow.atStartOfDay(), timelineHarvest.atStartOfDay());
+    }
+
+    @Test
+    void vegFarmRecordsCutoffWithoutHarvestStartUsesActualThenWarehouseThenBatch() {
+        LocalDate sow = LocalDate.of(2026, 7, 10);
+        LocalDate first = LocalDate.of(2026, 8, 12);
+        LocalDate warehouse = first.plusDays(1);
+        LocalDate batch = first.plusDays(2);
+        PlantingRecord planting = stubVegFarmBatch(sow, warehouse, batch);
+        PlantDetails detail = new PlantDetails();
+        detail.setId(11L);
+        detail.setBeginHarvestdate(first);
+        when(farmCycles.findForBatch("1001", PLOT_ID, MATERIAL_ID, List.of(), batch)).thenReturn(
+            new Cycle(detail, sow, null, sow, null, List.of(
+                farm(1, "weed", first), farm(2, "irrigation", warehouse), farm(3, "fertilize", batch))));
+
+        assertThat(service.getByProduceCode(VEG_CODE).getPlotRecords())
+            .extracting(PublicTraceVo.PlotRecordRow::getDate).containsExactly(first);
+        detail.setBeginHarvestdate(null);
+        assertThat(service.getByProduceCode(VEG_CODE).getPlotRecords())
+            .extracting(PublicTraceVo.PlotRecordRow::getDate).containsExactly(warehouse, first);
+        planting.setHarvestDate(null);
+        assertThat(service.getByProduceCode(VEG_CODE).getPlotRecords())
+            .extracting(PublicTraceVo.PlotRecordRow::getDate).containsExactly(batch, warehouse, first);
+    }
+
+    private PlantingRecord stubVegFarmBatch(LocalDate sow, LocalDate harvest, LocalDate batch) {
         TraceCode code = new TraceCode();
         code.setProduceCode(VEG_CODE);
         code.setCodeType("veg");
         code.setProductId(PRODUCT_ID);
         code.setPlotId(PLOT_ID);
         when(traceCodeMapper.selectOne(any(Wrapper.class))).thenReturn(code);
-        PlotInfo plot = new PlotInfo();
-        plot.setId(PLOT_ID);
-        plot.setPlotCode("东区3号地块");
-        when(plotInfoMapper.selectById(PLOT_ID)).thenReturn(plot);
-
         ProductProduction pack = new ProductProduction();
         pack.setTraceCode(VEG_CODE);
-        pack.setProduceTime(java.sql.Timestamp.valueOf(LocalDateTime.of(2026, 8, 16, 9, 0)));
+        pack.setProduceTime(java.sql.Timestamp.valueOf(batch.atTime(9, 0)));
         when(productProductionMapper.selectOne(any(Wrapper.class))).thenReturn(pack);
-
         PlantingRecord planting = new PlantingRecord();
         planting.setPlotId(PLOT_ID);
-        planting.setPlantDate(java.sql.Date.valueOf(LocalDate.of(2026, 7, 10)));
-        planting.setHarvestDate(java.sql.Date.valueOf(LocalDate.of(2026, 8, 15)));
+        planting.setCropId(MATERIAL_ID);
+        planting.setPlantDate(java.sql.Date.valueOf(sow));
+        planting.setHarvestDate(java.sql.Date.valueOf(harvest));
         when(plantingRecordMapper.selectOne(any(Wrapper.class))).thenReturn(planting);
+        return planting;
+    }
 
-        PlantDetails next = new PlantDetails();
-        next.setPlotId(PLOT_ID);
-        next.setBeginActualdate(LocalDate.of(2026, 8, 25));
-        when(plantDetailsMapper.selectOne(any(Wrapper.class))).thenReturn(next);
-
-        FarmRecords rotation = new FarmRecords();
-        rotation.setPlotId(PLOT_ID);
-        rotation.setFarmType("rotation");
-        rotation.setFarmDate(LocalDate.of(2026, 8, 24));
-        ArgumentCaptor<Wrapper<FarmRecords>> rotationCaptor = ArgumentCaptor.forClass(Wrapper.class);
-        when(farmRecordsMapper.selectOne(rotationCaptor.capture())).thenReturn(rotation);
-        ArgumentCaptor<Wrapper<FarmRecords>> captor = ArgumentCaptor.forClass(Wrapper.class);
-        when(farmRecordsMapper.selectList(captor.capture())).thenReturn(List.of());
-
-        service.getByProduceCode(VEG_CODE);
-
-        // 退茬日 = 本茬种植日起、下一茬之前最早的一条 rotation
-        LambdaQueryWrapper<FarmRecords> rotationQuery = (LambdaQueryWrapper<FarmRecords>) rotationCaptor.getValue();
-        // 严格大于种植日：和本茬种植同一天的退茬是上一茬收尾，不能当成本茬退茬
-        assertThat(rotationQuery.getSqlSegment()).contains("farm_type =").contains("farm_date >").contains("farm_date <")
-            .doesNotContain("farm_date >=")
-            .containsPattern("ORDER BY farm_date ASC");
-        assertThat(rotationQuery.getParamNameValuePairs())
-            .containsValue("rotation")
-            .containsValue(LocalDate.of(2026, 7, 10))
-            .containsValue(LocalDate.of(2026, 8, 25));
-
-        // 农事：≥ 7/10 · ≤ 8/24（退茬含）· < 8/25；8/26 整地这类退茬后的农事被截掉
-        LambdaQueryWrapper<FarmRecords> wrapper = (LambdaQueryWrapper<FarmRecords>) captor.getValue();
-        assertThat(wrapper.getSqlSegment()).contains("farm_date >=").contains("farm_date <=").contains("farm_date <")
-            // 种植当天的退茬记录不算本茬农事（上一茬收尾）
-            .contains("farm_type <>").contains("farm_date >")
-            .containsPattern("ORDER BY farm_date DESC\\s*,\\s*id DESC");
-        assertThat(wrapper.getParamNameValuePairs())
-            .containsValue(LocalDate.of(2026, 7, 10))
-            .containsValue(LocalDate.of(2026, 8, 24))
-            .containsValue(LocalDate.of(2026, 8, 25))
-            .doesNotContainValue(LocalDate.of(2026, 8, 16));
+    private FarmRecords farm(long id, String type, LocalDate date) {
+        FarmRecords row = new FarmRecords();
+        row.setId(id);
+        row.setFarmType(type);
+        row.setFarmDate(date);
+        row.setRemark("工人备注");
+        return row;
     }
 
     /** D-0119 第一步会先查一条生产领用出库流水拿库位；这里造那条。 */

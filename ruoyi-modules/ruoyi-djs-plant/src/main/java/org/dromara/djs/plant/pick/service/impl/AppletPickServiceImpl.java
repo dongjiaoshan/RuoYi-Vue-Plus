@@ -9,8 +9,7 @@ import org.dromara.common.core.exception.ServiceException;
 import org.dromara.djs.common.image.service.ImageUrlResolver;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
-import org.dromara.djs.plant.farm.domain.bo.GrowRecordBo;
-import org.dromara.djs.plant.farm.service.IFarmRecordsService;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.pick.domain.bo.PickSubmitBo;
 import org.dromara.djs.plant.pick.domain.vo.PickCropTaskVo;
 import org.dromara.djs.plant.pick.domain.vo.PickSummaryVo;
@@ -67,7 +66,7 @@ public class AppletPickServiceImpl implements IAppletPickService {
     private final CropInfoMapper cropMapper;
     private final PlantWorkTeamMapper teamMapper;
     private final PlantWorkPeopleMapper peopleMapper;
-    private final IFarmRecordsService farmRecordsService;
+    private final FarmLifecycleRecordService lifecycleRecords;
     private final org.dromara.djs.plant.farm.mapper.FarmRecordsMapper farmRecordsMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final ImageUrlResolver imageUrlResolver;
@@ -93,8 +92,6 @@ public class AppletPickServiceImpl implements IAppletPickService {
     private static final int IS_PICK_ACTIVITY = 1;
     /** harvest_activity：采摘计划设为「采摘活动」(is_pick=1) 的采摘行为农事类型（djs_farm_work_type）。 */
     private static final String HARVEST_FARM_TYPE = "harvest_activity";
-    /** harvest：普通采收 (is_pick=2) 农事类型，区别于游客采摘活动（FIX-PLT-AD-PICK-FARMTYPE-001）。 */
-    private static final String HARVEST_NORMAL_FARM_TYPE = "harvest";
     /**
      * 育苗（保育）地块类型（{@code djs_plot_type='nursery'}）：92.1 育苗地块须先移栽才进采收，
      * 采收列表卡 / 作物详情地块列表均排除此类地块（与移栽域「保育地块=移栽源」口径一致）。
@@ -122,11 +119,19 @@ public class AppletPickServiceImpl implements IAppletPickService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void submitPick(PickSubmitBo bo) {
-        PlantDetails detail = detailsMapper.selectById(bo.getDetailId());
+        PlantDetails detail = detailsMapper.selectOne(new LambdaQueryWrapper<PlantDetails>()
+            .eq(PlantDetails::getId, bo.getDetailId()).last("FOR UPDATE"));
         if (detail == null) {
             throw new ServiceException("采摘明细不存在或已删除：" + bo.getDetailId());
         }
         boolean finish = Boolean.TRUE.equals(bo.getFinish());
+        boolean activity = Integer.valueOf(IS_PICK_ACTIVITY).equals(detail.getIsPick());
+        if (!activity && "completed".equals(detail.getHarvestStatus())) {
+            throw new ServiceException("该地块已完成采摘");
+        }
+        if (!activity && !finish && "picking".equals(detail.getHarvestStatus())) {
+            throw new ServiceException("该地块已开始采摘");
+        }
         // FIX-PLT-MP-PICK-001（#3=a 按原型）：采收 tab 只走"开始/完成采摘"流程（采摘人员 + 日期），
         // 不录重量。采摘重量由采摘去向录入 recordPickActivity 落账（非销售即时累加 actual_yield，销售结算时分摊）。
         String targetStatus = finish ? "completed" : "picking";
@@ -194,23 +199,21 @@ public class AppletPickServiceImpl implements IAppletPickService {
         // 决策①：绝不动 is_pick
         detailsMapper.updateById(detail);
 
-        // 5. INSERT 一行 t_plant_farm_records（farm_type='harvest_activity'，可追溯）
-        //    复用 IFarmRecordsService.submitGrow（内含 record_no 生成 + plot_type/crop_name 冗余）。
-        //    采收按班组记录：所选「采收班组」落 farm_records.farm_by（本次留痕）；operator_user_id 留空。
-        //    首次开始采摘时同步写 plant_details.harvest_by（见 1.1），供完成采摘反显锁定同一班组。
-        GrowRecordBo grow = new GrowRecordBo();
-        // 口径（FIX-PLT-AD-PICK-FARMTYPE-001）：is_pick=1 设为采摘活动 → harvest_activity；其余普通采收 → harvest（采收）。
-        grow.setFarmType(detail.getIsPick() != null && detail.getIsPick() == 1
-            ? HARVEST_FARM_TYPE : HARVEST_NORMAL_FARM_TYPE);
-        grow.setPlantId(detail.getPlantId());
-        grow.setPlotId(detail.getPlotId());
-        grow.setCropId(detail.getCropId());
-        grow.setFarmBy(effPickTeams.isEmpty() ? bo.getTeamId() : effPickTeams.get(0));   // 采收班组落 farm_by（多选第一个）
-        grow.setFarmByIds(effPickTeams);   // row40：farm_records 班组全集 sync 中间表
-        grow.setFarmDate(bo.getHarvestDate());
-        grow.setProofOssIds(joinOssIds(bo.getProofOssIds()));
-        grow.setRemark(bo.getRemark());
-        farmRecordsService.submitGrow(grow);
+        LocalDate harvestDate = bo.getHarvestDate();
+        String proof = joinOssIds(bo.getProofOssIds());
+        if (activity) {
+            lifecycleRecords.record(detail, HARVEST_FARM_TYPE, harvestDate, effPickTeams, proof, bo.getRemark());
+        } else if (finish) {
+            if (wonActivation) {
+                lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_START,
+                    harvestDate, effPickTeams, null, null);
+            }
+            lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_END,
+                harvestDate, effPickTeams, proof, bo.getRemark());
+        } else {
+            lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_START,
+                harvestDate, effPickTeams, proof, bo.getRemark());
+        }
 
         // 6. CROSS-FLOW-002：地块首次进入活跃采摘态（待采摘 → 采摘中/已完成）时发 PlantPickedEvent，
         //    warehouse 域 listener 在 AFTER_COMMIT 写 1 行 t_warehouse_planting_record(handle_status='pending') 待办，

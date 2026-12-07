@@ -51,6 +51,8 @@ public interface PlantDetailsMapper extends BaseMapperPlus<PlantDetails, PlantDe
             z.zone_name     AS zoneName,
             d.crop_id       AS cropId,
             c.crop_name     AS cropName,
+            COALESCE(c.needs_transplant, 0) AS needsTransplant,
+            pl.plot_type    AS plotType,
             COALESCE(NULLIF(SUBSTRING_INDEX(c.crop_image_url, ',', 1), ''), c.image_oss_id) AS cropImg,
             d.plot_area     AS area,
             d.plant_month   AS plantMonth,

@@ -12,6 +12,10 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.djs.common.image.service.ImageUrlResolver;
 import org.dromara.djs.plant.activity.service.IPlantActivityService;
+import org.dromara.djs.common.mapper.DjsUserExtMapper;
+import org.dromara.djs.common.encoder.BizCodeType;
+import org.dromara.djs.common.encoder.IBizCodeGenerator;
+import org.dromara.djs.plant.farm.service.FarmRecordFields;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.farm.domain.vo.CropZoneCountVo;
@@ -58,6 +62,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -115,6 +120,12 @@ class FarmRecordsServiceImplTest {
     @Mock
     private org.dromara.djs.plant.plan.service.IPlantPlanService plantPlanService;
 
+    @Mock
+    private DjsUserExtMapper users;
+
+    @Mock
+    private IBizCodeGenerator codes;
+
     private FarmRecordsServiceImpl service;
 
     /**
@@ -134,9 +145,11 @@ class FarmRecordsServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new FarmRecordsServiceImpl(baseMapper, plotInfoMapper, plotZoneMapper, cropInfoMapper, plantDetailsMapper, teamMapper, peopleMapper, imageUrlResolver, plantActivityService, teamLinkService, plantPlanService, idleIntervals);
-        // mocking selectMaxRecordNoByPrefix 返 null（当日尚无序号）→ next=1
-        when(baseMapper.selectMaxRecordNoByPrefix(any(), any())).thenReturn(null);
+        service = new FarmRecordsServiceImpl(baseMapper, plotInfoMapper, plotZoneMapper, cropInfoMapper, plantDetailsMapper, teamMapper, peopleMapper, imageUrlResolver, plantActivityService, teamLinkService, plantPlanService, idleIntervals,
+            new FarmRecordFields(codes, plotInfoMapper, cropInfoMapper), users);
+        when(codes.generate(BizCodeType.FARM_RECORD_NO, Map.of())).thenReturn("FR202606100001");
+        when(codes.generateBatch(eq(BizCodeType.FARM_RECORD_NO), eq(Map.of()), anyInt()))
+            .thenAnswer(call -> List.of("FR202606100001", "FR202606100002").subList(0, call.<Integer>getArgument(2)));
         // mocking plot / crop 落库快照（plot_type / crop_name 冗余）
         PlotInfo plot = new PlotInfo();
         plot.setId(1L);
@@ -513,7 +526,11 @@ class FarmRecordsServiceImplTest {
         int count = service.submitGrowBatch(bo);
         assertThat(count).isEqualTo(2);
 
-        verify(baseMapper, times(2)).insert(any(FarmRecords.class));
+        var inserted = ArgumentCaptor.forClass(FarmRecords.class);
+        verify(codes).generateBatch(BizCodeType.FARM_RECORD_NO, Map.of(), 2);
+        verify(baseMapper, times(2)).insert(inserted.capture());
+        assertThat(inserted.getAllValues()).extracting(FarmRecords::getRecordNo)
+            .containsExactly("FR202606100001", "FR202606100002");
         // 非退茬：不触发地块状态回归 / 明细完结
         verify(plotInfoMapper, never()).updateById(any(PlotInfo.class));
         verify(plantDetailsMapper, never()).update(isNull(), any(Wrapper.class));
@@ -572,29 +589,18 @@ class FarmRecordsServiceImplTest {
     }
 
     @Test
-    @DisplayName("submitGrow: 普通采收 farmType='harvest' 被接受并 INSERT（FIX-PLT-AD-PICK-FARMTYPE-001 回归守门）")
-    void submitGrow_harvest_accepted() {
-        // 背景：AppletPickServiceImpl.submitPick 对普通采收(is_pick=2)写 farm_type='harvest' 经此入库。
-        // 旧 isPlainGrowFarmType 漏列 'harvest' → mp「开始采摘」报「不支持的生长阶段农事类型: harvest」。
-        GrowRecordBo bo = new GrowRecordBo();
-        bo.setFarmType("harvest");
-        bo.setPlantId(7L);
-        bo.setPlotId(1L);
-        bo.setCropId(2L);
-        bo.setFarmBy(10L);
-        bo.setFarmDate(LocalDate.now());
-
-        when(baseMapper.insert(any(FarmRecords.class))).thenAnswer(inv -> {
-            ((FarmRecords) inv.getArgument(0)).setId(400L);
-            return 1;
-        });
-
-        Long id = service.submitGrow(bo);
-        assertThat(id).isEqualTo(400L);
-
-        ArgumentCaptor<FarmRecords> cap = ArgumentCaptor.forClass(FarmRecords.class);
-        verify(baseMapper, times(1)).insert(cap.capture());
-        assertThat(cap.getValue().getFarmType()).isEqualTo("harvest");
+    void lifecycleTypesCannotBeSubmittedThroughGrow() {
+        for (String type : List.of("sowing", "planting", "harvest_start", "harvest_end", "harvest")) {
+            GrowRecordBo single = new GrowRecordBo();
+            single.setFarmType(type);
+            GrowBatchBo batch = new GrowBatchBo();
+            batch.setFarmType(type);
+            assertThatThrownBy(() -> service.submitGrow(single))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("不支持");
+            assertThatThrownBy(() -> service.submitGrowBatch(batch))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("不支持");
+        }
+        verify(baseMapper, never()).insert(any(FarmRecords.class));
     }
 
     @Test

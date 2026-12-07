@@ -2,6 +2,7 @@ package org.dromara.djs.plant.plan.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.extern.slf4j.Slf4j;
 import org.dromara.common.core.exception.ServiceException;
@@ -13,6 +14,8 @@ import org.dromara.djs.common.encoder.BizCodeType;
 import org.dromara.djs.common.encoder.IBizCodeGenerator;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
+import org.dromara.djs.plant.farm.domain.FarmRecords;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
 import org.dromara.djs.plant.plan.domain.PlantPlan;
 import org.dromara.djs.plant.plan.domain.bo.PlantDetailAdjustBo;
@@ -43,6 +46,7 @@ import org.dromara.djs.plant.zone.domain.PlotZone;
 import org.dromara.djs.plant.zone.mapper.PlotZoneMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -105,6 +109,8 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
     private final IBizCodeGenerator bizCodeGenerator;
     private final PlantTeamLinkService teamLinkService;
     private final PlotIdleIntervalService idleIntervals;
+    private final FarmLifecycleRecordService lifecycleRecords;
+    private final TransactionOperations transactionOperations;
 
     public PlantPlanServiceImpl(
         PlantPlanMapper baseMapper,
@@ -115,7 +121,9 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
         PlantWorkTeamMapper teamMapper,
         IBizCodeGenerator bizCodeGenerator,
         PlantTeamLinkService teamLinkService,
-        PlotIdleIntervalService idleIntervals) {
+        PlotIdleIntervalService idleIntervals,
+        FarmLifecycleRecordService lifecycleRecords,
+        TransactionOperations transactionOperations) {
         super(baseMapper);
         this.detailsMapper = detailsMapper;
         this.cropMapper = cropMapper;
@@ -125,6 +133,8 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
         this.bizCodeGenerator = bizCodeGenerator;
         this.teamLinkService = teamLinkService;
         this.idleIntervals = idleIntervals;
+        this.lifecycleRecords = lifecycleRecords;
+        this.transactionOperations = transactionOperations;
     }
 
     /**
@@ -135,6 +145,17 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
             return ids.stream().filter(Objects::nonNull).distinct().collect(Collectors.toList());
         }
         return single == null ? Collections.emptyList() : List.of(single);
+    }
+
+    private List<Long> storedTeamOrder(List<Long> linked, Long primary) {
+        List<Long> ids = effectiveTeamIds(linked, primary);
+        if (primary == null || !ids.contains(primary) || primary.equals(ids.getFirst())) {
+            return ids;
+        }
+        List<Long> ordered = new ArrayList<>(ids);
+        ordered.remove(primary);
+        ordered.addFirst(primary);
+        return ordered;
     }
 
     /** 取多选第一个（写旧单列过渡兼容）；空 → null。 */
@@ -800,6 +821,20 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
                 .in(PlotInfo::getId, newDetailPlotIds)
                 .set(PlotInfo::getPlotStatus, 2)
                 .set(PlotInfo::getUpdateBy, updateBy));
+        List<Long> targetIds = newDetails.stream().map(PlantDetails::getPlotId).toList();
+        var transplants = lifecycleRecords.firstTransplants(planId, sourcePlotId, cropId, targetIds);
+        var transplantTeams = teamLinkService.farmTeamIds(transplants.values().stream().map(FarmRecords::getId).toList());
+        for (PlantDetails d : newDetails) {
+            FarmRecords source = transplants.get(d.getPlotId());
+            if (source != null) {
+                List<Long> teams = transplantTeams.get(source.getId());
+                lifecycleRecords.record(d, FarmLifecycleRecordService.PLANTING, source.getFarmDate(),
+                    storedTeamOrder(teams, source.getFarmBy()), null, null);
+            } else {
+                log.warn("移栽目标缺少本计划来源记录：planId={}, sourcePlotId={}, targetPlotId={}",
+                    planId, sourcePlotId, d.getPlotId());
+            }
+        }
         idleIntervals.recordAfterPlotWrite(newDetailPlotIds, farmDate, "transplant_target");
         // 新增目标满种明细后主表 totalPlot / totalArea / earliest·last_harvestdate / plant_status 需重算
         baseMapper.recalcAggregates(planId);
@@ -878,6 +913,8 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int updateByBo(PlantPlanUpdateBo bo) {
+        // 先锁计划再读：否则等锁期间另一块地「种植完成」已提交，这里仍按旧快照把它写回待种植
+        lockPlantPlans(List.of(bo.getId()));
         PlantPlan existing = baseMapper.selectById(bo.getId());
         if (existing == null) {
             throw new ServiceException("种植计划不存在或已删除：" + bo.getId());
@@ -984,9 +1021,16 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
                     // 已开始：只允许改班组（旧单列 = 多选第一个）
                     PlantDetails patch = new PlantDetails();
                     patch.setId(old.getId());
-                    patch.setPlantBy(firstTeamId(effectiveTeamIds(input.getPlantByIds(), input.getPlantBy())));
+                    List<Long> plantTeams = effectiveTeamIds(input.getPlantByIds(), input.getPlantBy());
+                    Long primaryPlantTeam = firstTeamId(plantTeams);
+                    boolean plantTeamChanged = primaryPlantTeam != null
+                        && (!Objects.equals(primaryPlantTeam, old.getPlantBy()) || !sameTeamSet(old.getId(), plantTeams));
+                    patch.setPlantBy(primaryPlantTeam);
                     patch.setHarvestBy(firstTeamId(effectiveTeamIds(input.getHarvestByIds(), input.getHarvestBy())));
                     detailsMapper.updateById(patch);
+                    if (plantTeamChanged) {
+                        lifecycleRecords.adjustPlanting(old.getId(), null, plantTeams);
+                    }
                 } else {
                     // 未开始：plot/month/period 可改，重算派生字段
                     PlantDetails refreshed = buildDetail(plan.getId(), plan.getCropId(), crop, plot, input, plan.getPlanYear());
@@ -1068,12 +1112,22 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public int adjustPlantedDetail(PlantDetailAdjustBo bo) {
         if (bo == null || bo.getDetailId() == null) {
             throw new ServiceException("地块明细 id 为空");
         }
-        PlantDetails detail = detailsMapper.selectById(bo.getDetailId());
+        PlantDetails target = detailsMapper.selectOne(new LambdaQueryWrapper<PlantDetails>()
+            .select(PlantDetails::getPlantId).eq(PlantDetails::getId, bo.getDetailId()));
+        if (target == null) {
+            throw new ServiceException("地块明细不存在或已删除：" + bo.getDetailId());
+        }
+        return transactionOperations.execute(status -> adjustPlantedDetail(bo, target.getPlantId()));
+    }
+
+    private int adjustPlantedDetail(PlantDetailAdjustBo bo, Long planId) {
+        lockPlantPlans(List.of(planId));
+        PlantDetails detail = detailsMapper.selectOne(new LambdaQueryWrapper<PlantDetails>()
+            .eq(PlantDetails::getId, bo.getDetailId()).last("FOR UPDATE"));
         if (detail == null) {
             throw new ServiceException("地块明细不存在或已删除：" + bo.getDetailId());
         }
@@ -1107,6 +1161,7 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
         boolean teamChanged = newTeams != null && !sameTeamSet(detail.getId(), newTeams);
 
         if (dateChanged) {
+            lifecycleRecords.adjustPlanting(detail.getId(), bo.getBeginActualdate(), teamChanged ? newTeams : null);
             // 分支②：改种植日期（可连带班组）—— 计划采摘窗口按新日期重算（复用 harvestWindow）
             CropInfo crop = detail.getCropId() == null ? null : cropMapper.selectById(detail.getCropId());
             LocalDate[] window = harvestWindow(crop, bo.getBeginActualdate());
@@ -1136,6 +1191,7 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
         }
 
         if (teamChanged) {
+            lifecycleRecords.adjustPlanting(detail.getId(), null, newTeams);
             // 分支③：仅改班组 —— 除班组外一律不动（不碰日期 / 状态 / 采摘窗口）
             detailsMapper.update(null,
                 new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlantDetails>()
@@ -1182,6 +1238,7 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
         // 种植记录没了 → 种植班组关联一并清空，避免"待种植却挂着种植班组"
         teamLinkService.syncDetailTeams(detail.getId(), PlantTeamLinkService.ROLE_PLANT, Collections.emptyList());
 
+        lifecycleRecords.removePlanting(detail.getId());
         releasePlotIfNoActiveDetail(detail.getPlotId(), detail.getId(), updateBy);
 
         baseMapper.recalcAggregates(detail.getPlantId());
@@ -1532,15 +1589,24 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
     // ============================================================
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public int finishPlant(PlantFinishBo bo) {
         if (bo == null || CollUtil.isEmpty(bo.getDetailIds())) {
             return 0;
         }
+        List<Long> planIds = detailsMapper.selectList(new LambdaQueryWrapper<PlantDetails>()
+                .select(PlantDetails::getPlantId).in(PlantDetails::getId, bo.getDetailIds())).stream()
+            .map(PlantDetails::getPlantId).filter(Objects::nonNull).distinct().toList();
+        return transactionOperations.execute(status -> finishPlant(bo, planIds));
+    }
+
+    private int finishPlant(PlantFinishBo bo, List<Long> planIds) {
+        lockPlantPlans(planIds);
         // 查目标明细（基类查询自动带 del_flag + V1 单租户）
         List<PlantDetails> details = detailsMapper.selectList(
             new LambdaQueryWrapper<PlantDetails>()
-                .in(PlantDetails::getId, bo.getDetailIds()));
+                .in(PlantDetails::getId, bo.getDetailIds())
+                .orderByAsc(PlantDetails::getId)
+                .last("FOR UPDATE"));
         // 校验：传入的 detailIds 必须全部存在（属当前租户）；缺失即跨租户 / 已删除 / 非法 id
         if (details.size() != new java.util.HashSet<>(bo.getDetailIds()).size()) {
             throw new ServiceException("部分计划地块不存在或无权操作，请刷新后重试");
@@ -1556,15 +1622,38 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
         }
         Long updateBy = currentUserIdSafe();
         LocalDate completeDate = bo.getEndActualdate();
+        Set<Long> cropIds = finishables.stream().map(PlantDetails::getCropId)
+            .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, CropInfo> cropMap = cropIds.isEmpty() ? Map.of() : cropMapper.selectByIds(cropIds).stream()
+            .collect(Collectors.toMap(CropInfo::getId, c -> c, (a, b) -> a));
+        Set<Long> finishingPlotIds = finishables.stream().map(PlantDetails::getPlotId)
+            .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, PlotInfo> plots = finishingPlotIds.isEmpty() ? Map.of() : plotMapper.selectByIds(finishingPlotIds).stream()
+            .collect(Collectors.toMap(PlotInfo::getId, plot -> plot));
+        for (PlantDetails detail : finishables) {
+            if (needsTransplant(detail.getCropId() == null ? null : cropMap.get(detail.getCropId())) && !isNursery(detail.getPlotId() == null ? null : plots.get(detail.getPlotId()))) {
+                if (bo.getSowDate() == null) {
+                    throw new ServiceException("请选择播种日期");
+                }
+                if (bo.getSowDate().isAfter(completeDate)) {
+                    throw new ServiceException("种植日期不能早于播种日期");
+                }
+            }
+        }
+        List<Long> effPlantTeams = effectiveTeamIds(bo.getPlantByIds(), bo.getPlantBy());
 
         // 对尚未开工(begin 空)的明细：补 begin_actualdate=完成日期(单日期口径) + plant_by，
         // 并按 begin 重算采摘窗口 + 关联地块 plot_status=2（复用 startPlant 同一套逻辑）
         List<PlantDetails> needBackfill = finishables.stream()
             .filter(d -> d.getBeginActualdate() == null)
             .toList();
+        Set<Long> plotIds = needBackfill.stream()
+            .map(PlantDetails::getPlotId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (!plotIds.isEmpty()) {
+            assertPlotsIdle(plotIds);
+        }
         if (!needBackfill.isEmpty()) {
             List<Long> backfillIds = needBackfill.stream().map(PlantDetails::getId).toList();
-            List<Long> effPlantTeams = effectiveTeamIds(bo.getPlantByIds(), bo.getPlantBy());
             Long primaryPlantTeam = firstTeamId(effPlantTeams);
             detailsMapper.update(null,
                 new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlantDetails>()
@@ -1576,16 +1665,10 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
                     .set(PlantDetails::getUpdateBy, updateBy));
             // 班组多选中间表 sync（role=plant）
             for (Long detailId : backfillIds) {
-                teamLinkService.syncDetailTeams(detailId, PlantTeamLinkService.ROLE_PLANT, effPlantTeams);
+                teamLinkService.syncLockedDetailTeams(detailId, PlantTeamLinkService.ROLE_PLANT, effPlantTeams);
             }
 
             // 采摘区间按种植(完成)日期重算：earliest = date + crop.minCycle，last = date + crop.maxCycle。
-            Set<Long> cropIds = needBackfill.stream()
-                .map(PlantDetails::getCropId).filter(Objects::nonNull).collect(Collectors.toSet());
-            Map<Long, CropInfo> cropMap = cropIds.isEmpty()
-                ? Map.of()
-                : cropMapper.selectByIds(cropIds).stream()
-                    .collect(Collectors.toMap(CropInfo::getId, c -> c, (a, b) -> a));
             for (PlantDetails d : needBackfill) {
                 CropInfo crop = d.getCropId() == null ? null : cropMap.get(d.getCropId());
                 LocalDate[] window = harvestWindow(crop, completeDate);
@@ -1604,10 +1687,7 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
             }
 
             // 同步关联地块 plot_status=2（种植中）
-            Set<Long> plotIds = needBackfill.stream()
-                .map(PlantDetails::getPlotId).filter(Objects::nonNull).collect(Collectors.toSet());
             if (!plotIds.isEmpty()) {
-                assertPlotsIdle(plotIds);   // row5：首次种植（未开工直接完成）前校验地块为空地
                 plotMapper.update(null,
                     new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlotInfo>()
                         .in(PlotInfo::getId, plotIds)
@@ -1626,15 +1706,53 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
                 .set(PlantDetails::getEndActualdate, completeDate)
                 .set(PlantDetails::getUpdateBy, updateBy));
 
+        var existingTeams = teamLinkService.detailTeamIds(finishables.stream()
+            .filter(detail -> detail.getBeginActualdate() != null).map(PlantDetails::getId).toList());
+        for (PlantDetails detail : finishables) {
+            LocalDate begin = detail.getBeginActualdate();
+            List<Long> teams = begin == null ? effPlantTeams : storedTeamOrder(
+                existingTeams.getOrDefault(detail.getId(), Map.of()).get(PlantTeamLinkService.ROLE_PLANT),
+                detail.getPlantBy());
+            LocalDate plantDate = begin == null ? completeDate : begin;
+            boolean needsTransplant = needsTransplant(detail.getCropId() == null ? null : cropMap.get(detail.getCropId()));
+            boolean nursery = isNursery(detail.getPlotId() == null ? null : plots.get(detail.getPlotId()));
+            if (needsTransplant) {
+                lifecycleRecords.record(detail, FarmLifecycleRecordService.SOWING,
+                    nursery ? plantDate : bo.getSowDate(), teams, null, null);
+            }
+            if (!needsTransplant || !nursery) {
+                lifecycleRecords.record(detail, FarmLifecycleRecordService.PLANTING, plantDate, teams, null, null);
+            }
+        }
+
         // 派生重算受影响计划主表 plant_status（任一完成→ongoing / 全部完成→completed）；
         // 未开工明细补种后采摘窗口已重算 → 同步重算主表 earliest/last_harvestdate 聚合（详情头部取主表）
-        Set<Long> affectedPlanIds = finishables.stream()
-            .map(PlantDetails::getPlantId).filter(Objects::nonNull).collect(Collectors.toSet());
-        for (Long pid : affectedPlanIds) {
-            baseMapper.recalcPlanStatus(pid);
-            baseMapper.recalcAggregates(pid);
+        List<Long> affectedPlanIds = finishables.stream().map(PlantDetails::getPlantId)
+            .filter(Objects::nonNull).distinct().sorted().toList();
+        for (Long planId : affectedPlanIds) {
+            baseMapper.recalcPlanStatus(planId);
+            baseMapper.recalcAggregates(planId);
         }
         return finishableDetailIds.size();
+    }
+
+    /**
+     * 完工、后台调整、保存计划都先锁计划行，按主键顺序加锁；完工和后台调整在写事务外先查出计划。
+     * 写事务的普通读在取得计划锁后建立快照，可以看到前一事务已提交的农事记录。
+     */
+    private void lockPlantPlans(List<Long> planIds) {
+        if (!planIds.isEmpty()) {
+            baseMapper.selectList(new LambdaQueryWrapper<PlantPlan>().select(PlantPlan::getId)
+                .in(PlantPlan::getId, planIds).orderByAsc(PlantPlan::getId).last("FOR UPDATE"));
+        }
+    }
+
+    private boolean needsTransplant(CropInfo crop) {
+        return crop != null && Integer.valueOf(1).equals(crop.getNeedsTransplant());
+    }
+
+    private boolean isNursery(PlotInfo plot) {
+        return plot != null && "nursery".equals(plot.getPlotType());
     }
 
     @Override
