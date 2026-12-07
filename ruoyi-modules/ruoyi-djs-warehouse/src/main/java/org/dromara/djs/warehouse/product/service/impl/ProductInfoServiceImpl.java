@@ -27,6 +27,7 @@ import org.dromara.djs.warehouse.location.domain.LocationInfo;
 import org.dromara.djs.warehouse.location.domain.vo.LocationPickerVo;
 import org.dromara.djs.warehouse.location.mapper.LocationInfoMapper;
 import org.dromara.djs.warehouse.product.domain.ProductInfo;
+import org.dromara.djs.warehouse.product.domain.ProductOutsourceTrace;
 import org.dromara.djs.warehouse.product.domain.bo.ProductStockInBo;
 import org.dromara.djs.warehouse.product.domain.bo.ProductInfoBo;
 import org.dromara.djs.warehouse.product.domain.query.ProductInfoQuery;
@@ -35,6 +36,7 @@ import org.dromara.djs.warehouse.product.domain.vo.ProductFlowRecordVo;
 import org.dromara.djs.warehouse.product.domain.vo.ProductInfoVo;
 import org.dromara.djs.warehouse.product.domain.vo.ProductProductionRecordVo;
 import org.dromara.djs.warehouse.product.mapper.ProductInfoMapper;
+import org.dromara.djs.warehouse.product.mapper.ProductOutsourceTraceMapper;
 import org.dromara.djs.warehouse.product.service.IProductDisplayNameResolver;
 import org.dromara.djs.warehouse.product.service.IProductInfoService;
 import org.dromara.djs.warehouse.product.util.WorkshopMatcher;
@@ -82,6 +84,10 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
     /** productType 两态（djs_product_type 已废弃 3 礼盒；礼盒 = 自产 + belongType=gift_box）。 */
     private static final int PRODUCT_TYPE_SELF = 1;
     private static final int PRODUCT_TYPE_PURCHASE = 2;
+    /** 产品属性 {@code djs_product_attr}：2 = 原材料。 */
+    private static final int PRODUCT_ATTR_RAW = 2;
+    /** 归属类型：果蔬产品（外购追溯码配置只开给果蔬类，V7 row100）。 */
+    private static final String BELONG_TYPE_VEGETABLE = "vegetable";
 
     /** 出入库方向（stock_flow.inout_type CHAR(3)）。 */
     private static final String INOUT_IN = "IN";
@@ -96,6 +102,8 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
     private final IStockCheckService stockCheckService;
     private final SupplierMapper supplierMapper;
     private final IProductDisplayNameResolver displayNameResolver;
+    /** 外购追溯码配置关联表（V7 row100）。 */
+    private final ProductOutsourceTraceMapper outsourceTraceMapper;
 
     public ProductInfoServiceImpl(ProductInfoMapper baseMapper,
                                   ImageUrlResolver imageUrlResolver,
@@ -105,7 +113,8 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
                                   IBizCodeGenerator bizCodeGenerator,
                                   IStockCheckService stockCheckService,
                                   SupplierMapper supplierMapper,
-                                  IProductDisplayNameResolver displayNameResolver) {
+                                  IProductDisplayNameResolver displayNameResolver,
+                                  ProductOutsourceTraceMapper outsourceTraceMapper) {
         super(baseMapper);
         this.imageUrlResolver = imageUrlResolver;
         this.locationInfoMapper = locationInfoMapper;
@@ -115,6 +124,7 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
         this.stockCheckService = stockCheckService;
         this.supplierMapper = supplierMapper;
         this.displayNameResolver = displayNameResolver;
+        this.outsourceTraceMapper = outsourceTraceMapper;
     }
 
     @Override
@@ -193,6 +203,7 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
                 vo.setProductMaterialName(material.getProductName());
             }
         }
+        fillOutsourceTrace(vo);
         return vo;
     }
 
@@ -207,6 +218,11 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
         }
         normalizeWorkshop(entity);
         applyDefaultsBeforeInsert(entity);
+        // 外购追溯码配置：先校验再写主表
+        List<Long> traceMaterialIds = isOutsourceTraceEligible(
+            entity.getProductType(), entity.getIsBuyOut(), entity.getBelongType())
+            ? validateOutsourceTraceMaterials(bo.getOutsourceTraceMaterialIds())
+            : null;
 
         // 商品图只来自「商品配置」表单手动上传（product_thumb / image_oss_id）；上传了则标记手动
         if (StrUtil.isNotBlank(entity.getImageOssId())) {
@@ -218,6 +234,9 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
             rows = baseMapper.insert(entity);
         } catch (DuplicateKeyException e) {
             throw new ServiceException(I18nMessages.t("product.code_duplicate", bo.getProductId()));
+        }
+        if (traceMaterialIds != null) {
+            replaceOutsourceTrace(entity.getId(), traceMaterialIds);
         }
         return rows;
     }
@@ -250,7 +269,22 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
             && !entity.getImageOssId().equals(exists.getImageOssId())) {
             entity.setImageSource(1);
         }
-        return baseMapper.updateById(entity);
+        // 外购追溯码配置：按改完之后的生效值判定（BO 没传的字段沿用旧值），先校验再写主表
+        boolean traceEligible = isOutsourceTraceEligible(
+            exists.getProductType(),
+            bo.getIsBuyOut() != null ? bo.getIsBuyOut() : exists.getIsBuyOut(),
+            StrUtil.isNotBlank(bo.getBelongType()) ? bo.getBelongType() : exists.getBelongType());
+        List<Long> traceMaterialIds = traceEligible
+            ? validateOutsourceTraceMaterials(bo.getOutsourceTraceMaterialIds())
+            : null;
+        int rows = baseMapper.updateById(entity);
+        if (!traceEligible) {
+            // 关了「支持外购」或改了类别：配置随之清空
+            outsourceTraceMapper.softDeleteByProduct(bo.getId(), currentUserIdSafe());
+        } else if (traceMaterialIds != null) {
+            replaceOutsourceTrace(bo.getId(), traceMaterialIds);
+        }
+        return rows;
     }
 
     @Override
@@ -287,10 +321,70 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
                 throw new ServiceException(I18nMessages.t("product.referenced_as_material", name));
             }
         }
-        return softDelete(ids);
+        int rows = softDelete(ids);
+        Long userId = currentUserIdSafe();
+        for (Long id : ids) {
+            outsourceTraceMapper.softDeleteByProduct(id, userId);
+        }
+        return rows;
     }
 
     // ---------- 内部辅助 ----------
+
+    /**
+     * 能否配「外购追溯码配置」（V7 row100）：自产 + 支持外购=是 + 类别=果蔬产品。
+     */
+    private static boolean isOutsourceTraceEligible(Integer productType, Integer isBuyOut, String belongType) {
+        return Integer.valueOf(PRODUCT_TYPE_SELF).equals(productType)
+            && Integer.valueOf(1).equals(isBuyOut)
+            && BELONG_TYPE_VEGETABLE.equals(belongType);
+    }
+
+    /**
+     * 校验追溯关联的原材料：每个都得是存在且未删的果蔬原材料（自产、原材料、果蔬）。
+     *
+     * @return 去重后的 ID 列表；入参为 {@code null}（本次不改配置）返回 {@code null}
+     */
+    private List<Long> validateOutsourceTraceMaterials(List<Long> materialIds) {
+        if (materialIds == null) {
+            return null;
+        }
+        List<Long> distinct = materialIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinct.isEmpty()) {
+            return distinct;
+        }
+        long valid = baseMapper.selectByIds(distinct).stream()
+            .filter(p -> Integer.valueOf(PRODUCT_TYPE_SELF).equals(p.getProductType())
+                && Integer.valueOf(PRODUCT_ATTR_RAW).equals(p.getProductAttr())
+                && BELONG_TYPE_VEGETABLE.equals(p.getBelongType()))
+            .count();
+        if (valid != distinct.size()) {
+            throw new ServiceException("外购追溯码配置只能选择果蔬类原材料产品，请刷新后重新选择", 400);
+        }
+        return distinct;
+    }
+
+    /**
+     * 整体替换某产品的外购追溯码配置（空列表 = 清空）。
+     */
+    private void replaceOutsourceTrace(Long productId, List<Long> materialIds) {
+        outsourceTraceMapper.softDeleteByProduct(productId, currentUserIdSafe());
+        for (Long materialId : materialIds) {
+            ProductOutsourceTrace row = new ProductOutsourceTrace();
+            row.setProductId(productId);
+            row.setMaterialProductId(materialId);
+            outsourceTraceMapper.insert(row);
+        }
+    }
+
+    /**
+     * 详情回填外购追溯码配置（只含仍然有效的原材料）。
+     */
+    private void fillOutsourceTrace(ProductInfoVo vo) {
+        List<ProductInfo> materials = outsourceTraceMapper.selectValidMaterials(vo.getId());
+        vo.setOutsourceTraceMaterialIds(materials.stream().map(ProductInfo::getId).toList());
+        vo.setOutsourceTraceMaterialNames(materials.stream().map(ProductInfo::getProductName).toList());
+    }
 
     /**
      * BO → Entity 转换钩子；走 MapStruct-Plus，protected 便于单测覆盖。

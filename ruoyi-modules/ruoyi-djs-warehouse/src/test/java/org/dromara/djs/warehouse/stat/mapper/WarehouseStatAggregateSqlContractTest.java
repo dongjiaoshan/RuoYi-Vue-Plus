@@ -135,17 +135,35 @@ class WarehouseStatAggregateSqlContractTest {
     }
 
     @Test
-    @DisplayName("月表：出品率 = Σbar_yield_numer_weight / Σbar_yield_base_weight（与日率同口径）")
-    void monthlyUsesYieldCohortBaseColumns() throws Exception {
+    @DisplayName("月白条出品率只计正值日，年度基数保留实录零值日")
+    void monthlySeparatesPositiveAndComparableBarYieldDays() throws Exception {
         String sql = select("sumMonthlyFromDaily", String.class, String.class);
-        assertThat(sql).as("屠宰率月分子/分母走 cohort 基数列")
-            .contains("SUM(slaughter_rate_arrive_weight)")
-            .contains("SUM(slaughter_rate_base_weight)");
-        assertThat(sql).as("出品率月分子必须是 bar_yield_numer_weight，不能是 bar_total_weight")
-            .contains("SUM(bar_yield_numer_weight)");
-        assertThat(sql).as("出品率月分母必须是 bar_yield_base_weight（Σ出栏重量）")
-            .contains("SUM(bar_yield_base_weight)");
-        assertThat(sql).as("finished_arrive_weight 已降为诊断列，不再进月率")
+        assertThat(sql).contains("SUM(slaughter_rate_arrive_weight)", "SUM(slaughter_rate_base_weight)")
+            .contains("SUM(CASE WHEN stat_date < CURDATE() AND bar_yield_rate > 0 THEN bar_yield_rate END)")
+            .contains("COUNT(CASE WHEN stat_date < CURDATE() AND bar_yield_rate > 0 THEN 1 END)")
+            .contains("SUM(CASE WHEN slaughter_count > 0 THEN bar_yield_rate END)",
+                "COUNT(CASE WHEN slaughter_count > 0 THEN bar_yield_rate END)")
             .doesNotContain("SUM(finished_arrive_weight)");
+    }
+
+    @Test
+    @DisplayName("V7 row101：作物日表领用/退回与毛菜损耗排除纯外购地块货（有外购入库且从无采摘入库）")
+    void cropFlowAndLossExcludePurchaseOnlyPlotGoods() throws Exception {
+        String exclusion = "AND NOT (EXISTS (SELECT 1 FROM t_warehouse_stock_flow x "
+            + "WHERE x.tenant_id = #{tenantId} AND x.del_flag = '0' "
+            + "AND x.product_id = sf.product_id AND x.plot_id = sf.plot_id "
+            + "AND x.flow_type = 'veg_purchase_in') "
+            + "AND NOT EXISTS (SELECT 1 FROM t_warehouse_stock_flow h "
+            + "WHERE h.tenant_id = #{tenantId} AND h.del_flag = '0' "
+            + "AND h.product_id = sf.product_id AND h.plot_id = sf.plot_id "
+            + "AND h.flow_type IN ('veg_stock_in', 'veg_receive_in')))";
+
+        assertThat(select("selectCropFlowAgg", String.class, String.class))
+            .contains("AND sf.plot_id IS NOT NULL " + exclusion + " GROUP BY pr.crop_id");
+        // 只排除毛菜损耗那一支（带地块）；按产品归集的生产 / 录入损耗不动
+        String loss = select("selectCropLossAgg", String.class, String.class);
+        assertThat(loss).contains("AND sf.loss_type = 'veg_handle_loss' AND sf.plot_id IS NOT NULL "
+            + exclusion + " UNION ALL");
+        assertThat(loss.indexOf("veg_purchase_in")).isEqualTo(loss.lastIndexOf("veg_purchase_in"));
     }
 }

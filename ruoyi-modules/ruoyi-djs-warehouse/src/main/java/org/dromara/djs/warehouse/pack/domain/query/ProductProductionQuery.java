@@ -120,7 +120,10 @@ public class ProductProductionQuery {
     private Long plotId;
 
     /**
-     * 需求门店。
+     * 需求门店（{@code product_production.store_id} 精确匹配）。
+     *
+     * <p>聚合主列表 / 导出传它时先按门店过滤生产记录与明日需求再分组（D-0230）；
+     * 逐件子页传它时只列这家店的件。</p>
      */
     private Long storeId;
 

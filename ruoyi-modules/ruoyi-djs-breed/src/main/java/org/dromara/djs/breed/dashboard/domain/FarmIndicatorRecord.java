@@ -172,9 +172,189 @@ public class FarmIndicatorRecord extends TenantEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer pregnantSowCount;
 
+    /** 前一自然日的期末生产母猪存栏，缺日报为 null。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer beginProductionSowCount;
+
+    /** 前一自然日的期末育肥猪存栏，缺日报为 null。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer beginFatteningCount;
+
+    /** 当日新进入育肥群的个体头数。 */
+    private Integer newFatteningCount;
+
+    /** 窝均活仔数，分子 liveBornCount，分母 farrowSowCount。 */
+    private BigDecimal avgLiveBornPerLitter;
+
+    /** 同猪取最后一次有效死淘操作后归日。 */
+    private Integer deathCullCount;
+
+    /** 全部猪用饲喂重量（kg）。 */
+    private BigDecimal feedWeightKg;
+
+    /** 猪用有机果蔬饲喂重量（kg）。 */
+    private BigDecimal organicFeedWeightKg;
+
+    /** 当日猪用仓库饲喂中有商品但无法折算 kg 的条数（含单位缺失）。 */
+    private Integer nonKgFeedRecordCount;
+
+    /** 同一次配种取最早有效妊娠损失后归日，同猪同日去重。 */
+    private Integer pregnancyLossCount;
+
+    /** 生产母猪头天数。 */
+    private Integer productionSowHeadDays;
+
+    /** 育肥猪头天数。 */
+    private Integer fatteningHeadDays;
+
+    /** 后备首配转生产母猪头数。 */
+    private Integer newProductionSowCount;
+
+    /** 返情母猪去重头数。 */
+    private Integer returnHeatCount;
+
+    /** 空怀母猪去重头数。 */
+    private Integer emptySowCount;
+
+    /** 流产母猪去重头数。 */
+    private Integer abortionCount;
+
+    /** 分娩死胎数。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer farrowDeadBornCount;
+
+    /** 分娩木乃伊数。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer farrowMummyBornCount;
+
+    /** 分娩畸形数。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer farrowDeformedBornCount;
+
+    /** 分娩弱仔处死数。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer farrowWeakCulledCount;
+
+    /** 分娩留养弱仔数（弱仔留养公 + 母，按分娩日）。 */
+    private Integer farrowWeakRaisedCount;
+
+    /** 日末总存栏（当日收盘快照全部在场猪只，缺快照为 null）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer totalStockCount;
+
+    /** 有效断奶仔猪日龄合计（天）。 */
+    private Integer weanAgeDaysSum;
+
+    /** 有效断奶仔猪日龄头数。 */
+    private Integer weanAgeValidCount;
+
+    /** 平均断奶及进栏日龄（天）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal avgWeanAgeDays;
+
+    /** 逐头有效断奶称重合计（kg）。 */
+    private BigDecimal weanValidWeightSum;
+
+    /** 逐头有效断奶称重头数。 */
+    private Integer weanWeightValidCount;
+
+    /** 进栏均重（kg/头）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal avgEntryWeight;
+
     /** 软删标志（业务表必含）。 */
     @TableLogic
     private String delFlag;
     /** 软删唯一标识。 */
     private Long delUnique;
+
+    // ---- D-0238 日度基数（与月表同一计算，区间取当天） ----
+    /** 当日重复配种母猪数。 */
+    private Integer repeatBreedingSowCount;
+
+    /** 进场至首配天数合计。 */
+    private Integer entryFirstBreedDaysSum;
+
+    /** 进场至首配有效头数。 */
+    private Integer entryFirstBreedValidCount;
+
+    /** 后备初配日龄合计。 */
+    private Integer reserveFirstBreedAgeDaysSum;
+
+    /** 后备初配日龄有效头数。 */
+    private Integer reserveFirstBreedAgeValidCount;
+
+    /** 断配天数合计。 */
+    private Integer weanBreedDaysSum;
+
+    /** 断配有效头数。 */
+    private Integer weanBreedValidCount;
+
+    /** 分娩胎次合计。 */
+    private Integer farrowParitySum;
+
+    /** 分娩胎次有效窝数。 */
+    private Integer farrowParityValidCount;
+
+    /** 活仔数不超过7的窝数。 */
+    private Integer smallLiveBornLitterCount;
+
+    /** 健仔数（无健仔记录为 null）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer healthyBornCount;
+
+    /** 有健仔记录的分娩单总产仔数。 */
+    private Integer healthyBornTotalCount;
+
+    /** 怀孕天数合计。 */
+    private Integer gestationDaysSum;
+
+    /** 怀孕天数有效窝数。 */
+    private Integer gestationValidCount;
+
+    /** 出栏育肥猪日龄合计。 */
+    private Integer marketingAgeDaysSum;
+
+    /** 出栏育肥猪日龄有效头数。 */
+    private Integer marketingAgeValidCount;
+
+    /** 死亡的生产母猪数。 */
+    private Integer productionSowDeathCount;
+
+    /** 淘汰的生产母猪数。 */
+    private Integer productionSowCullCount;
+
+    /** 疫苗头次。 */
+    private Integer vaccinePigTimes;
+
+    /** 保健头次。 */
+    private Integer healthPigTimes;
+
+    /** 治疗头次。 */
+    private Integer treatmentPigTimes;
+
+    /** 到预产期的配种批次数（分娩率分母）。 */
+    private Integer mateLitterCount;
+
+    /** 其中按期分娩的批次数（分娩率分子）。 */
+    private Integer cohortFarrowCount;
+
+    /** 死亡仔猪数（按死亡时猪型归群，与月表第 77 行同一计算）。 */
+    private Integer pigletDeathCount;
+
+    /** 死亡育肥猪数（与月表第 81 行分子同一计算）。 */
+    private Integer fatteningDeathCount;
+
+    /** 淘汰育肥猪数（与月表第 82 行分子同一计算）。 */
+    private Integer fatteningCullCount;
+
+    /** 出栏育肥猪（有断奶日期和断奶重）的出栏重 − 断奶重合计，kg。 */
+    private BigDecimal marketingNetGainKg;
+
+    /** 同一批猪的出栏日 − 断奶日 + 1 合计。 */
+    private Integer marketingGainDays;
+
+    /** 日增重 g/天（净增重 × 1000 ÷ 饲养天数）；没有可算的猪为 null。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal avgDailyGainGrams;
 }

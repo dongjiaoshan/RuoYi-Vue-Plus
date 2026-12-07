@@ -9,6 +9,7 @@ import org.dromara.common.web.core.BaseController;
 import org.dromara.djs.warehouse.vegreceive.domain.bo.VegInboundBo;
 import org.dromara.djs.warehouse.vegreceive.domain.bo.VegPurchaseBo;
 import org.dromara.djs.warehouse.vegreceive.domain.vo.VegInboundPlotVo;
+import org.dromara.djs.warehouse.vegreceive.domain.vo.VegPurchaseTraceVo;
 import org.dromara.djs.warehouse.vegreceive.domain.vo.VegReceiveItemVo;
 import org.dromara.djs.warehouse.vegreceive.service.IVegReceiveService;
 import org.springframework.validation.annotation.Validated;
@@ -25,13 +26,14 @@ import java.util.List;
 /**
  * 果蔬月台收货 mp 端 Controller（FIX-WMS-VEGRECEIVE-001，蔬菜处理 → 果蔬月台 → 保鲜室入库）。
  *
- * <p>对接 mp {@code miniapp/src/api/warehouse/vegReceive.ts} 5 端点：</p>
+ * <p>对接 mp {@code miniapp/src/api/warehouse/vegReceive.ts}：</p>
  * <ul>
  *   <li>{@code GET  /applet/warehouse/vegReceive/self}            自产果蔬待收货列表（row55 起按<b>产品</b>聚合待入库量）</li>
  *   <li>{@code GET  /applet/warehouse/vegReceive/purchased}       外购果蔬待收货列表（自产食材原料 SKU，可按名/类型筛选）</li>
  *   <li>{@code GET  /applet/warehouse/vegReceive/{cropId}/plots}  果蔬间入库（按地块的 待入库 / 实际入库 / 状态，?productId 收窄）</li>
  *   <li>{@code POST /applet/warehouse/vegReceive/inbound}         自产果蔬入库提交（product + plot 双键库存）</li>
- *   <li>{@code POST /applet/warehouse/vegReceive/purchase}        外购果蔬收货入库提交（product 维度库存 + supplier）</li>
+ *   <li>{@code POST /applet/warehouse/vegReceive/purchase}        外购果蔬收货入库提交（product 维度库存 + supplier，可带地块）</li>
+ *   <li>{@code GET  /applet/warehouse/vegReceive/purchaseTracePlots} 外购收货「果蔬溯源码」候选地块</li>
  * </ul>
  *
  * <p>写端点同事务跨表：收货记录 + location_stock + stock_flow（详
@@ -116,6 +118,20 @@ public class AppletVegReceiveController extends BaseController {
     @PostMapping("/purchase")
     public R<Long> purchase(@Valid @RequestBody VegPurchaseBo bo) {
         return R.ok(vegReceiveService.purchase(bo));
+    }
+
+    /**
+     * 外购收货「果蔬溯源码」候选地块（V7 row101）。
+     *
+     * <p>产品配了「外购追溯码配置」→ {@code enabled=true} + 配置原材料近 30 天出库过的地块（可能为空数组）；
+     * 没配 → {@code enabled=false}，mp 不显示该字段。产品不支持外购时返业务错误。</p>
+     *
+     * @param productId 外购产品 ID（snowflake）
+     */
+    @SaCheckLogin
+    @GetMapping("/purchaseTracePlots")
+    public R<VegPurchaseTraceVo> purchaseTracePlots(@NotNull @RequestParam Long productId) {
+        return R.ok(vegReceiveService.getPurchaseTracePlots(productId));
     }
 
     /**

@@ -241,4 +241,36 @@ class VegReceiveMapperSqlContractTest {
             .as("selectInboundPlots 的 recv CTE 必须限定自产收货 receive_type=1")
             .isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("row101·候选地块 = 配置原料近 30 天（含今天）任一出库流水的地块，排除三期 / 无地块 / 已删地块")
+    void purchaseTracePlotsUsesRecentOutFlowsOfConfiguredMaterials() throws Exception {
+        String sql = sqlOf("selectPurchaseTracePlots", Long.class);
+
+        assertThat(sql).as("地块取自配置原料的流水，不是外购产品自己的")
+            .contains("join t_warehouse_stock_flow f on f.product_id = m.id");
+        assertThat(sql).contains("f.inout_type = 'ot'", "f.plot_id is not null", "f.third_phase = 0",
+            "f.del_flag = '0'");
+        assertThat(sql).as("不限出库类型：任一出库都算（D-0232）").doesNotContain("flow_type");
+        assertThat(sql).as("含今天共 30 个自然日")
+            .contains("f.flow_date >= date_sub(curdate(), interval 29 day)")
+            .contains("f.flow_date < date_add(curdate(), interval 1 day)");
+        assertThat(sql).contains("on pl.id = f.plot_id and pl.tenant_id = '1001' and pl.del_flag = '0'");
+        assertThat(sql).as("按地块去重、最近出库在前")
+            .contains("group by f.plot_id, pl.plot_code, pl.plot_name order by latestouttime desc, pl.plot_code");
+    }
+
+    @Test
+    @DisplayName("row101·候选与 enabled 判定同一套产品条件：支持外购的果蔬产品 + 有效果蔬原料 + 未删配置")
+    void purchaseTraceConfigConditionsAreShared() throws Exception {
+        for (String method : new String[]{"selectPurchaseTracePlots", "countPurchaseTraceConfig"}) {
+            String sql = sqlOf(method, Long.class);
+            assertThat(sql).as(method)
+                .contains("o.id = t.product_id and o.tenant_id = '1001' and o.del_flag = '0' "
+                    + "and o.belong_type = 'vegetable' and o.is_buy_out = 1")
+                .contains("m.id = t.material_product_id and m.tenant_id = '1001' and m.del_flag = '0' "
+                    + "and m.belong_type = 'vegetable' and m.product_attr = 2")
+                .contains("t.del_flag = '0'", "t.product_id = #{productid}");
+        }
+    }
 }

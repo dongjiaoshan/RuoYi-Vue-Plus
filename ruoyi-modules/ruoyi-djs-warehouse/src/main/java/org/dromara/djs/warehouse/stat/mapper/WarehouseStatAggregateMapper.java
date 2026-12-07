@@ -1,10 +1,13 @@
 package org.dromara.djs.warehouse.stat.mapper;
 
+import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -21,9 +24,9 @@ import java.util.Map;
  *       全部按<b>接收 cohort</b>（燎毛间接收日 {@code DATE(COALESCE(arrive_time, in_time))}）取，一头猪只属于一天
  *       —— 屠宰头数 / 送宰总重·均重 / 接收重量·均重 / 白条总重·均重 / 屠宰出品率 / 白条出品率（D-0140）；
  *       另有处理完成 cohort（{@code finish_time}）→ 处理完成头数 / 其接收重量之和（两个诊断列）</li>
- *   <li>{@code t_warehouse_pig_cut_record}：分割白条数 / 分割白条总重（pickup_time + pickup_weight）</li>
- *   <li>{@code t_warehouse_stock_flow} {@code flow_type='cut_out_in'}：分割产品总重（flow_date）</li>
- *   <li>{@code t_warehouse_loss_flow}：所有损耗按 loss_type 取（防重复计，loss_date）</li>
+ *   <li>{@code t_warehouse_pig_cut_record}：分割扇数 / 分割领用重（pickup_time + pickup_weight）</li>
+ *   <li>{@code t_warehouse_stock_flow} {@code flow_type='cut_out_in'}：按分割单领用日归集产出</li>
+ *   <li>{@code t_warehouse_loss_flow}：损耗按 loss_type 取，分割损耗通过来源单归领用日</li>
  *   <li>{@code t_warehouse_vegetable_handle}：毛菜称量 / 发往月台（picked / send_platform，pick_start_time）</li>
  *   <li>{@code t_warehouse_handle_record}：作物维度采摘 / 发往月台（按 crop_id GROUP，handle_time）</li>
  *   <li>{@code t_warehouse_feed_log}：作物维度饲喂量（权威台账，毛菜间 + 仓库领用两路径，按 crop_id GROUP，feed_date）</li>
@@ -59,11 +62,12 @@ public interface WarehouseStatAggregateMapper {
      *       流水有耳号按耳号对猪，外购等无耳号的按 {@code white_bar_no → product_inhouse.white_bar_id} 对猪
      *       （在库表行发走后只软删，不过滤 del_flag 才找得回）</li>
      *   <li>{@code rateArrive} / {@code rateBase} / {@code barYieldNumer}：完整接收批次的接收、出栏、白条总重，
-     *       按 D-0140 原文计算两个率，不因个别猪缺出栏重量而缩小分子</li>
+     *       沿用完整批次的重量基数；白条出品率遇缺源出栏重的日批次无可比值</li>
      * </ul>
      */
     @Select("""
         SELECT COUNT(*)                                                         AS receivedCount,
+               COUNT(CASE WHEN t.baseWeight IS NULL OR t.baseWeight <= 0 THEN 1 END) AS missingBaseCount,
                COALESCE(SUM(t.baseWeight), 0)                                   AS baseWeight,
                COALESCE(SUM(t.arriveWeight), 0)                                 AS arriveWeight,
                COALESCE(SUM(t.barWeight), 0)                                    AS barWeight,
@@ -129,21 +133,95 @@ public interface WarehouseStatAggregateMapper {
 
 
 
-    /**
-     * 分割白条数：当日转入分割车间的白条数量，半只计 0.5、整只计 1（row195 客户最新口径）。
-     *
-     * <p>cut_record 一行 = 一次领用；{@code is_half}=1 半扇（0.5）/ =2 整只（1）。按领用行逐行加权求和
-     * （整猪拆 2 半只分次领用 → 2 行各 0.5 = 1，与整只一致；只领 1 个半扇 → 0.5）。
-     * white_bar_id 为 NULL 的行不计入（非整白条）。</p>
-     */
+    /** 从本年首次接收的猪中，统计截至报表日已完成的头数。 */
     @Select("""
-        SELECT COALESCE(SUM(CASE WHEN is_half = 1 THEN 0.5 WHEN is_half = 2 THEN 1 ELSE 1 END), 0)
+        SELECT COUNT(*) AS receivedCount,
+               COUNT(CASE WHEN b.finish_time < DATE_ADD(#{statDate}, INTERVAL 1 DAY) THEN 1 END) AS completedCount
+        FROM t_warehouse_bar_info b
+        WHERE b.del_flag = '0' AND b.tenant_id = #{tenantId}
+          AND b.in_method = 1 AND b.arrive_weight IS NOT NULL
+          AND COALESCE(b.arrive_time, b.in_time) >= MAKEDATE(YEAR(#{statDate}), 1)
+          AND COALESCE(b.arrive_time, b.in_time) < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+        """)
+    Map<String, Object> selectSlaughterYtdCompletion(@Param("tenantId") String tenantId,
+                                                     @Param("statDate") String statDate);
+
+    /** 日末已接收未完成的猪，跨年仍计入。 */
+    @Select("""
+        SELECT COUNT(*)
+        FROM t_warehouse_bar_info b
+        WHERE b.del_flag = '0' AND b.tenant_id = #{tenantId}
+          AND b.in_method = 1 AND b.arrive_weight IS NOT NULL
+          AND COALESCE(b.arrive_time, b.in_time) < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+          AND (b.finish_time IS NULL OR b.finish_time >= DATE_ADD(#{statDate}, INTERVAL 1 DAY))
+        """)
+    int countPendingSlaughter(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    /** 按领用日统计分割扇数，半扇 1、整只 2。 */
+    @Select("SELECT COALESCE(SUM(" + WarehouseProductionStatSql.CUT_SIDES + "), 0) " + """
         FROM t_warehouse_pig_cut_record
         WHERE del_flag = '0' AND tenant_id = #{tenantId} AND DATE(pickup_time) = #{statDate}
-          AND white_bar_id IS NOT NULL
-          AND out_type = 'cut'
+          AND white_bar_id IS NOT NULL AND out_type = 'cut'
         """)
-    java.math.BigDecimal countCutBar(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+    BigDecimal countCutBar(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    /** 当日领用、当日日末前完成的白条扇数。 */
+    @Select("SELECT COALESCE(SUM(" + WarehouseProductionStatSql.CUT_SIDES + "), 0) " + """
+        FROM t_warehouse_pig_cut_record
+        WHERE del_flag = '0' AND tenant_id = #{tenantId}
+          AND white_bar_id IS NOT NULL AND out_type = 'cut'
+          AND pickup_time >= #{statDate} AND pickup_time < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+          AND cut_done_time >= pickup_time AND cut_done_time < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+        """)
+    int countCompletedCutSides(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    /** 报表日结束时，已领用但尚未完成的白条扇数。 */
+    @Select("SELECT COALESCE(SUM(" + WarehouseProductionStatSql.CUT_SIDES + "), 0) " + """
+        FROM t_warehouse_pig_cut_record
+        WHERE del_flag = '0' AND tenant_id = #{tenantId}
+          AND white_bar_id IS NOT NULL AND out_type = 'cut'
+          AND pickup_time < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+          AND (cut_done_time IS NULL OR cut_done_time >= DATE_ADD(#{statDate}, INTERVAL 1 DAY))
+        """)
+    Integer countPendingCutSides(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    /** 分割损耗流水保留记账日，报表通过分割单归到领用日。 */
+    @Select("""
+        SELECT COALESCE(SUM(l.loss_weight), 0)
+        FROM t_warehouse_pig_cut_record c
+        JOIN t_warehouse_loss_flow l ON l.source_biz_id = c.id AND l.tenant_id = c.tenant_id
+        WHERE c.tenant_id = #{tenantId} AND c.del_flag = '0' AND c.out_type = 'cut'
+          AND c.pickup_time >= #{statDate} AND c.pickup_time < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+          AND l.del_flag = '0' AND l.source_biz_type = 'cut' AND l.loss_type = 'cut_loss'
+        """)
+    BigDecimal sumCutLossByPickup(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    @Select("""
+        SELECT COALESCE(SUM(f.change_quantity), 0)
+        FROM t_warehouse_stock_flow f
+        JOIN t_warehouse_product_info pi
+          ON pi.id = f.product_id AND pi.tenant_id = f.tenant_id AND pi.del_flag = '0'
+        WHERE f.tenant_id = #{tenantId} AND f.del_flag = '0'
+          AND f.flow_date >= #{statDate} AND f.flow_date < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+          AND
+        """ + WarehouseProductionStatSql.RAW_VEG_INBOUND)
+    BigDecimal sumVegRawInboundWeight(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    @Select("""
+        SELECT COALESCE(SUM(f.change_quantity), 0)
+        FROM t_warehouse_stock_flow f
+        JOIN t_warehouse_product_info pi
+          ON pi.id = f.product_id AND pi.tenant_id = f.tenant_id AND pi.del_flag = '0'
+        WHERE f.tenant_id = #{tenantId} AND f.del_flag = '0'
+          AND f.flow_date >= #{statDate} AND f.flow_date < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+          AND f.inout_type = 'OT' AND f.flow_type = 'ship_out' AND pi.belong_type = 'vegetable'
+        """)
+    BigDecimal sumVegDeliveryOutWeight(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    @Select("SELECT " + WarehouseProductionStatSql.VEG_PORTIONS
+        + WarehouseProductionStatSql.PRODUCE_FROM + WarehouseProductionStatSql.VEG_PRODUCE_WHERE
+        + " AND pp.produce_date = #{statDate}")
+    Integer countVegProducedPortions(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
 
     /** 分割白条总重：当日白条出库总重 = Σ cut_record.pickup_weight（pickup_time）。仅计分割领用（out_type='cut'）。 */
     @Select("""
@@ -153,26 +231,43 @@ public interface WarehouseStatAggregateMapper {
         """)
     BigDecimal sumCutBarWeight(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
 
-    /**
-     * 分割产品总重：当日「对白条分割产出的猪肉产品」总重
-     * = Σ stock_flow.change_quantity（flow_type='cut_out_in'，flow_date）。
-     *
-     * <p>口径（测试 row188）：「后管白条分割管理菜单对白条进行分割，产生的猪肉产品总重量」。
-     * 分割产出（cut_out_in）是 {@code submitCutOut} 每部位入冻品库时写的不可变审计流水，与
-     * {@code bar_info.cut_product_weight}（{@link org.dromara.djs.warehouse.flow.mapper.StockFlowMapper#sumCutOutByWhiteBarId}
-     * 按 white_bar_id 聚合）同源，本方法按 flow_date 做日维度聚合。</p>
-     *
-     * <p><b>不读 product_inhouse</b>：product_inhouse 是燎毛入库产出行（整只/半只/猪头/猪蹄 raw 白条重，
-     * 含 belong_type='pork' 的猪头/猪蹄副产），是分割的「原料」不是「产出」。按它聚合会把整白条燎毛重
-     * （且含副产）当成分割产品，数值远大于领用重（物理不可能，如 07-03：燎毛口径 601 &gt; 领用 303.8），
-     * 故改读 cut_out_in 分割产出流水（07-03 = 159，≤ 领用重，符合口径）。</p>
-     */
-    @Select("""
-        SELECT COALESCE(SUM(change_quantity), 0) FROM t_warehouse_stock_flow
-        WHERE del_flag = '0' AND tenant_id = #{tenantId}
-          AND DATE(flow_date) = #{statDate} AND flow_type = 'cut_out_in'
+    /** 分割产出重量归到对应白条领用日。 */
+    @Select("SELECT COALESCE(SUM(f.change_quantity), 0) "
+        + WarehouseProductionStatSql.CUT_OUTPUT_PICKUP_JOIN + WarehouseProductionStatSql.EFFECTIVE_CUT_OUTPUT + """
+        AND c.pickup_time >= #{statDate} AND c.pickup_time < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
         """)
     BigDecimal sumCutProductWeight(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    /** 无有效领用单的入库流水按产出业务日单列计数。 */
+    @Select("SELECT COUNT(*) "
+        + WarehouseProductionStatSql.CUT_OUTPUT_PICKUP_JOIN + WarehouseProductionStatSql.EFFECTIVE_CUT_OUTPUT + """
+        AND c.id IS NULL
+        AND f.flow_date >= #{statDate} AND f.flow_date < DATE_ADD(#{statDate}, INTERVAL 1 DAY)
+        """)
+    int countUnmatchedCutOutputs(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    /** 窗口内发生或补录、更正的产出，反查窗口外领用日期；包括已冲销的流水。 */
+    @Select("SELECT DISTINCT DATE(c.pickup_time) "
+        + WarehouseProductionStatSql.CUT_OUTPUT_PICKUP_JOIN + """
+        AND c.pickup_time < #{from}
+        AND ((f.flow_date >= #{from} AND f.flow_date < #{until})
+          OR (f.create_time >= #{from} AND f.create_time < #{until})
+          OR (f.update_time >= #{from} AND f.update_time < #{until}))
+        """)
+    List<LocalDate> selectEarlierCutOutputPickupDates(@Param("tenantId") String tenantId,
+        @Param("from") LocalDate from, @Param("until") LocalDate until);
+
+    /** 补录、更正完成时刻或冲销领用时，同样重算窗口外的原领用日。 */
+    @Select("""
+        SELECT DISTINCT DATE(pickup_time)
+        FROM t_warehouse_pig_cut_record
+        WHERE tenant_id = #{tenantId} AND out_type = 'cut' AND pickup_time < #{from}
+          AND ((cut_done_time >= #{from} AND cut_done_time < #{until})
+            OR (create_time >= #{from} AND create_time < #{until})
+            OR (update_time >= #{from} AND update_time < #{until}))
+        """)
+    List<LocalDate> selectEarlierChangedCutPickupDates(@Param("tenantId") String tenantId,
+        @Param("from") LocalDate from, @Param("until") LocalDate until);
 
     /** 某损耗类型当日总重（防重复计：所有损耗一律从 loss_flow 按 loss_type 取，A#8）。 */
     @Select("""
@@ -181,6 +276,94 @@ public interface WarehouseStatAggregateMapper {
           AND DATE(loss_date) = #{statDate} AND loss_type = #{lossType}
         """)
     BigDecimal sumLossByType(@Param("tenantId") String tenantId, @Param("statDate") String statDate, @Param("lossType") String lossType);
+
+    /** 仓库 17–19、21、46、47、52：与生产份数使用同一个有效生产身份。 */
+    @Select("""
+        SELECT COUNT(CASE WHEN standardWeight > 0 THEN 1 END) AS standardCount,
+               COUNT(CASE WHEN standardWeight > 0 AND actualWeight > standardWeight * 1.03 THEN 1 END) AS overspecCount,
+               COALESCE(SUM(CASE WHEN standardWeight > 0 AND actualWeight > standardWeight * 1.03
+                   THEN CAST((actualWeight - standardWeight) * 100 AS DECIMAL(30,15)) / standardWeight END), 0) AS overspecSum,
+               COUNT(CASE WHEN standardWeight > 0 AND actualWeight BETWEEN standardWeight AND standardWeight * 1.03
+                   THEN 1 END) AS qualifiedCount,
+               COUNT(CASE WHEN damaged = 1 THEN 1 END) AS damagedCount,
+               COUNT(CASE WHEN damaged = 0 AND standardWeight > 0
+                   AND actualWeight BETWEEN standardWeight AND standardWeight * 1.03 THEN 1 END) AS undamagedQualifiedCount
+        FROM (
+          SELECT pp.product_weight AS actualWeight, pi.material_num AS standardWeight,
+                 MAX(CASE WHEN pp.is_damaged = 1 THEN 1 ELSE 0 END) OVER (PARTITION BY
+        """ + WarehouseProductionStatSql.VEG_PORTION_KEY + """
+                 ) AS damaged,
+                 ROW_NUMBER() OVER (PARTITION BY
+        """ + WarehouseProductionStatSql.VEG_PORTION_KEY + """
+                 ORDER BY pp.id DESC) AS portionRow
+        """ + WarehouseProductionStatSql.PRODUCE_FROM + WarehouseProductionStatSql.VEG_PRODUCE_WHERE + """
+          AND pp.produce_date = #{statDate}
+        ) portions
+        WHERE portionRow = 1
+        """)
+    Map<String, Object> selectVegPackIndicators(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    /** 标损发生在近期时，定位窗口外的生产日；保留软删除行以便更正后清掉旧值。 */
+    @Select("""
+        SELECT DISTINCT pp.produce_date
+        FROM t_warehouse_product_production pp
+        JOIN t_warehouse_product_info pi ON pi.tenant_id = pp.tenant_id AND pi.id = pp.product_id
+        WHERE pp.tenant_id = #{tenantId} AND pi.product_attr = 1 AND pi.belong_type = 'vegetable'
+          AND pp.produce_date < #{from}
+          AND ((pp.damage_time >= #{from} AND pp.damage_time < #{until})
+            OR (pp.damage_time IS NOT NULL AND pp.update_time >= #{from} AND pp.update_time < #{until}))
+        """)
+    List<LocalDate> selectEarlierVegDamageDates(@Param("tenantId") String tenantId,
+                                               @Param("from") LocalDate from, @Param("until") LocalDate until);
+
+    /** 仓库 22：一条有效 ship_out 出库流水 = 一份实发，出库日和需求日对齐，按产品截断超发。 */
+    @Select("""
+        SELECT COALESCE(SUM(LEAST(shipped, requested)), 0) AS fulfilled,
+               COALESCE(SUM(requested), 0) AS requested,
+               COALESCE(SUM(kgExcluded), 0) AS kgExcluded
+        FROM (
+          SELECT d.product_id,
+                 SUM(CASE WHEN LOWER(TRIM(COALESCE(d.product_unit, p.product_unit))) IN ('kg', '公斤')
+                     THEN 0 ELSE d.demand_quantity END) AS requested,
+                 COUNT(CASE WHEN LOWER(TRIM(COALESCE(d.product_unit, p.product_unit))) IN ('kg', '公斤')
+                     THEN 1 END) AS kgExcluded,
+                 SUM(CASE WHEN LOWER(TRIM(COALESCE(d.product_unit, p.product_unit))) IN ('kg', '公斤')
+                     THEN 0 ELSE (
+                         SELECT COUNT(*) FROM t_warehouse_stock_flow f
+                         WHERE f.tenant_id = #{tenantId} AND f.demand_id = d.id AND f.product_id = d.product_id
+                           AND f.flow_type = 'ship_out' AND f.inout_type = 'OT' AND f.del_flag = '0'
+                           AND f.flow_date >= d.demand_date AND f.flow_date < DATE_ADD(d.demand_date, INTERVAL 1 DAY)
+                     ) END) AS shipped
+          FROM t_warehouse_demand_manage d
+          JOIN t_warehouse_product_info p
+            ON p.tenant_id = d.tenant_id AND p.id = d.product_id AND p.del_flag = '0'
+          WHERE d.tenant_id = #{tenantId} AND d.del_flag = '0'
+            AND d.demand_date = #{statDate} AND d.demand_type = 'store' AND d.demand_quantity > 0
+            AND d.demand_status IN ('CONFIRMED', 'IN_PRODUCTION', 'PARTIAL_SHIPPED', 'COMPLETED')
+            AND p.belong_type = 'vegetable'
+          GROUP BY d.product_id
+        ) by_product
+        """)
+    Map<String, Object> selectVegDemandFulfillment(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
+
+    /** 窗口外的需求或发货单据发生补录、撤销和更正后，补刷原业务日。 */
+    @Select("""
+        SELECT DISTINCT d.demand_date
+        FROM t_warehouse_demand_manage d
+        JOIN t_warehouse_product_info p ON p.tenant_id = d.tenant_id AND p.id = d.product_id
+        WHERE d.tenant_id = #{tenantId} AND d.demand_date < #{from}
+          AND d.demand_type = 'store' AND p.belong_type = 'vegetable'
+          AND ((d.update_time >= #{from} AND d.update_time < #{until}) OR EXISTS (
+              SELECT 1 FROM t_warehouse_stock_flow f
+              WHERE f.tenant_id = #{tenantId} AND f.demand_id = d.id AND f.product_id = d.product_id
+                AND f.flow_type = 'ship_out' AND f.inout_type = 'OT'
+                AND f.flow_date >= d.demand_date AND f.flow_date < DATE_ADD(d.demand_date, INTERVAL 1 DAY)
+                AND ((f.create_time >= #{from} AND f.create_time < #{until})
+                  OR (f.update_time >= #{from} AND f.update_time < #{until}))
+          ))
+        """)
+    List<LocalDate> selectEarlierVegDemandDates(@Param("tenantId") String tenantId,
+                                               @Param("from") LocalDate from, @Param("until") LocalDate until);
 
     /**
      * 某损耗类型当日果蔬(belong_type='vegetable')总重（净菜段专用，row206）。
@@ -287,6 +470,25 @@ public interface WarehouseStatAggregateMapper {
         """;
 
     /**
+     * 排除纯外购地块货（V7 row101）：{@code sf} 这条（产品, 地块）有过外购入库（{@code veg_purchase_in}）、
+     * 且从没有过采摘类入库（{@code veg_stock_in} / {@code veg_receive_in}）时不计入作物日表。
+     *
+     * <p>外购货选了果蔬溯源码后也带 {@code plot_id}，不排除就会按地块种植记录算到该地块的作物头上。
+     * 同一（产品, 地块）自产和外购都进过货的照旧计入。用于 {@code sf} 带 {@code product_id} / {@code plot_id}
+     * 的流水表与损耗表。</p>
+     */
+    String NOT_PURCHASE_ONLY_PLOT_GOODS = """
+          AND NOT (EXISTS (SELECT 1 FROM t_warehouse_stock_flow x
+                            WHERE x.tenant_id = #{tenantId} AND x.del_flag = '0'
+                              AND x.product_id = sf.product_id AND x.plot_id = sf.plot_id
+                              AND x.flow_type = 'veg_purchase_in')
+               AND NOT EXISTS (SELECT 1 FROM t_warehouse_stock_flow h
+                                WHERE h.tenant_id = #{tenantId} AND h.del_flag = '0'
+                                  AND h.product_id = sf.product_id AND h.plot_id = sf.plot_id
+                                  AND h.flow_type IN ('veg_stock_in', 'veg_receive_in')))
+        """;
+
+    /**
      * 当日有任意处理记录的作物 ID 列表（不区分地块，只按作物，A#9）。
      * 取毛菜处理、月台接收、饲喂台账和显式绑定来源的生产领用/退回的作物并集。
      *
@@ -365,6 +567,7 @@ public interface WarehouseStatAggregateMapper {
      * 作物维度生产领用 / 退回（stock_flow 只有 plot_id 无 crop_id；经 t_warehouse_planting_record
      * 的 plot_id→crop_id 桥接到作物，crop_id 直接对 t_plant_crop_info.id）。返 Map(cropId, pickWeight, returnWeight)。
      * 同一茬的显式原料绑定优先；无显式绑定时沿用当日有效的种植记录规则。
+     * 纯外购地块货不计（{@link #NOT_PURCHASE_ONLY_PLOT_GOODS}）。
      */
     @Select("""
         SELECT pr.crop_id AS cropId,
@@ -384,6 +587,7 @@ public interface WarehouseStatAggregateMapper {
           AND DATE(sf.flow_date) = #{statDate}
           AND sf.flow_type IN ('prod_pick_out', 'prod_return_in')
           AND sf.plot_id IS NOT NULL
+        """ + NOT_PURCHASE_ONLY_PLOT_GOODS + """
         GROUP BY pr.crop_id
         """)
     List<Map<String, Object>> selectCropFlowAgg(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
@@ -394,7 +598,8 @@ public interface WarehouseStatAggregateMapper {
      * <p><b>归集键按 loss_type 分两路</b>：</p>
      * <ul>
      *   <li>毛菜损耗 veg_handle_loss：毛菜间产生、带 plot_id → 经 t_warehouse_planting_record
-     *       的 plot_id→crop_id 桥接（取 statDate 当日有效的最近一条种植记录，避免轮作多记录行膨胀）。</li>
+     *       的 plot_id→crop_id 桥接（取 statDate 当日有效的最近一条种植记录，避免轮作多记录行膨胀）。
+     *       纯外购地块货不计（{@link #NOT_PURCHASE_ONLY_PLOT_GOODS}）。</li>
      *   <li>生产损耗 production_loss / 录入损耗 manual_loss：product 维度产生、plot_id 多为 NULL，
      *       经 product_id → 作物主产品反解到 crop_id（作物主产品 = lf.product_id）。
      *       原 plot 桥接会因 plot_id NULL 整条漏量，改 product 归集补全。</li>
@@ -425,6 +630,7 @@ public interface WarehouseStatAggregateMapper {
             AND DATE(sf.loss_date) = #{statDate}
             AND sf.loss_type = 'veg_handle_loss'
             AND sf.plot_id IS NOT NULL
+        """ + NOT_PURCHASE_ONLY_PLOT_GOODS + """
           UNION ALL
           SELECT c.id AS cropId,
                  0 AS vegHandleLoss,
@@ -446,32 +652,141 @@ public interface WarehouseStatAggregateMapper {
         """)
     List<Map<String, Object>> selectCropLossAgg(@Param("tenantId") String tenantId, @Param("statDate") String statDate);
 
+    @Select("""
+        SELECT id FROM t_warehouse_product_info
+        WHERE tenant_id = #{tenantId} AND del_flag = '0' AND belong_type = 'vegetable'
+          AND product_attr = 2 AND LOWER(TRIM(product_unit)) IN ('kg', '公斤')
+        """)
+    List<Long> selectKgVegMaterialIds(@Param("tenantId") String tenantId);
+
+    /** 账面余额；只有计件与商品单位一致且明确关联 kg 原料，才将材耗作为折重。 */
+    @Select("""
+        <script>
+        SELECT locationId, stockUnit, SUM(balance) AS quantity,
+               SUM(CASE WHEN kgPerUnit IS NOT NULL THEN balance * kgPerUnit ELSE 0 END) AS weight,
+               SUM(CASE WHEN kgPerUnit IS NULL THEN balance ELSE 0 END) AS unconvertedCount
+        FROM (
+          SELECT s.location_id AS locationId, s.product_stock AS balance,
+                 CASE WHEN LOWER(TRIM(s.product_unit)) IN ('kg', '公斤') THEN 'kg'
+                      ELSE COALESCE(TRIM(s.product_unit), '') END AS stockUnit,
+                 CASE WHEN LOWER(TRIM(s.product_unit)) IN ('kg', '公斤') THEN 1
+                   <if test="!kgMaterialIds.isEmpty()">
+                      WHEN LOWER(TRIM(s.product_unit)) = LOWER(TRIM(p.product_unit))
+                        AND p.material_num > 0 AND p.product_material IN
+                        <foreach collection="kgMaterialIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+                      THEN p.material_num
+                   </if>
+                 END AS kgPerUnit
+          FROM t_warehouse_location_stock s
+          LEFT JOIN t_warehouse_product_info p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+            AND p.del_flag = '0' AND p.belong_type = 'vegetable' AND p.product_attr = 2
+          WHERE s.tenant_id = #{tenantId} AND s.del_flag = '0' AND s.product_stock != 0
+            AND (p.id IS NOT NULL OR (s.product_id IS NULL AND s.plot_id IS NOT NULL
+                AND s.ear_no IS NULL AND s.medicine_id IS NULL AND s.white_bar_no IS NULL
+                AND LOWER(TRIM(s.product_unit)) IN ('kg', '公斤')))
+        ) stock
+        GROUP BY locationId, stockUnit
+        </script>
+        """)
+    List<VegStockBalance> selectCurrentVegStock(@Param("tenantId") String tenantId,
+                                               @Param("kgMaterialIds") List<Long> kgMaterialIds);
+
+    record VegStockBalance(long locationId, String stockUnit, BigDecimal quantity,
+                           BigDecimal weight, BigDecimal unconvertedCount) {
+    }
+
+    @Delete("""
+        DELETE FROM t_warehouse_veg_stock_snapshot
+        WHERE tenant_id = #{tenantId} AND stat_date = #{today}
+        """)
+    int deleteVegStockSnapshot(@Param("tenantId") String tenantId, @Param("today") LocalDate today);
+
+    @Insert("""
+        INSERT INTO t_warehouse_veg_stock_snapshot
+          (id, tenant_id, stat_date, location_id, stock_unit, stock_quantity, stock_weight,
+           unconverted_count, create_time)
+        VALUES (#{id}, #{tenantId}, #{today}, #{balance.locationId}, #{balance.stockUnit},
+                #{balance.quantity}, #{balance.weight}, #{balance.unconvertedCount}, CURRENT_TIMESTAMP)
+        """)
+    int insertVegStockSnapshot(@Param("id") long id, @Param("tenantId") String tenantId,
+                               @Param("today") LocalDate today, @Param("balance") VegStockBalance balance);
+
+    /** 日、月末及当前年共用，按日期取最后一次已采集的整日余额。 */
+    @Select("""
+        SELECT stat_date, SUM(stock_weight) AS stockWeight, SUM(unconverted_count) AS unconvertedCount
+        FROM t_warehouse_veg_stock_snapshot
+        WHERE tenant_id = #{tenantId} AND del_flag = '0' AND stat_date BETWEEN #{from} AND #{to}
+        GROUP BY stat_date
+        ORDER BY stat_date DESC
+        LIMIT 1
+        """)
+    VegStockTotals selectLatestVegStockTotals(@Param("tenantId") String tenantId,
+                                             @Param("from") LocalDate from, @Param("to") LocalDate to);
+
+    record VegStockTotals(LocalDate statDate, BigDecimal stockWeight, BigDecimal unconvertedCount) {
+    }
+
     // ============================================================
     //  仓库月表（row18）源聚合 —— 从已落盘日表 Σ 回读
     // ============================================================
 
-    /**
-     * 汇总某月已落盘日表（屠宰头数之和 + 各分子/分母 Σ），月率用 Σ 分子÷Σ 分母（非日率平均）。
-     * 返 Map(slaughterCount, sumRateArrive, sumRateBase, sumBarYieldNumer, sumBarYieldBase, sumCutProduct, sumCutBar)。
-     *
-     * <p>屠宰出品率 / 白条出品率的分子分母是日表落盘时写下的基数列（当日接收且有出栏重量的那批猪），
-     * 月率必须拿这些基数 Σ 后再相除，不能拿 {@code arrive_weight} / {@code slaughter_weight} / {@code bar_total_weight}
-     * 凑——那几列含没有出栏重量的猪，跟比率不是同一批。也不能拿日比率求平均，不能用
-     * {@code finished_arrive_weight}（诊断列）。</p>
-     *
-     * @param month yyyy-MM
-     */
+    /** 汇总日表。月白条出品率只用截至昨日的正值日，年度基数保留所有可比日。 */
     @Select("""
         SELECT COALESCE(SUM(slaughter_count), 0)              AS slaughterCount,
                COALESCE(SUM(slaughter_rate_arrive_weight), 0) AS sumRateArrive,
                COALESCE(SUM(slaughter_rate_base_weight), 0)   AS sumRateBase,
-               COALESCE(SUM(bar_yield_numer_weight), 0)       AS sumBarYieldNumer,
-               COALESCE(SUM(bar_yield_base_weight), 0)        AS sumBarYieldBase,
                COALESCE(SUM(cut_product_weight), 0)           AS sumCutProduct,
-               COALESCE(SUM(cut_bar_weight), 0)               AS sumCutBar
+               COALESCE(SUM(cut_bar_weight), 0)              AS sumCutBar,
+               COALESCE(SUM(bar_total_weight), 0)            AS sumBarWeight,
+               COALESCE(SUM(bar_pig_count), 0)               AS sumBarPigCount,
+               COALESCE(SUM(CASE WHEN stat_date < CURDATE() AND bar_yield_rate > 0 THEN bar_yield_rate END), 0) AS sumDailyBarRate,
+               COUNT(CASE WHEN stat_date < CURDATE() AND bar_yield_rate > 0 THEN 1 END) AS positiveBarRateDays,
+               COALESCE(SUM(CASE WHEN slaughter_count > 0 THEN bar_yield_rate END), 0) AS barYieldRateSum,
+               COUNT(CASE WHEN slaughter_count > 0 THEN bar_yield_rate END) AS barYieldRateDays,
+               COALESCE(SUM(cut_bar_count), 0)               AS cutBarCount,
+               COALESCE(SUM(cut_loss), 0)                    AS cutLoss,
+               COALESCE(SUM(cut_bar_weight), 0)              AS cutLossPickupWeight,
+               COALESCE(SUM(prod_pick_weight), 0)            AS vegProductionPickWeight,
+               COALESCE(SUM(veg_raw_inbound_weight), 0)      AS vegRawInboundWeight,
+               COALESCE(SUM(veg_delivery_out_weight), 0)     AS vegDeliveryOutWeight,
+               COALESCE(SUM(veg_produced_portion_count), 0)   AS vegProducedPortionCount,
+               COALESCE(AVG(CASE WHEN veg_demand_portion_count > 0 THEN veg_demand_fulfillment_rate END), 0) AS vegDemandRate,
+               COALESCE(SUM(veg_demand_kg_excluded_count), 0)  AS vegDemandKgExcludedCount,
+               COALESCE(SUM(veg_prod_return_weight), 0)      AS vegReturnWeight,
+               COALESCE(SUM(veg_pack_usage_weight), 0)       AS vegPackUsageWeight,
+               COALESCE(SUM(prod_loss_weight), 0)            AS vegProductionLossWeight,
+               COALESCE(SUM(veg_damaged_portion_count), 0)   AS vegDamagedPortionCount,
+               COALESCE(SUM(veg_standard_portion_count), 0)  AS vegStandardPortionCount,
+               COALESCE(SUM(veg_overspec_portion_count), 0)  AS vegOverspecPortionCount,
+               COALESCE(SUM(veg_overspec_percent_sum), 0)    AS vegOverspecPercentSum,
+               COALESCE(SUM(veg_spec_qualified_count), 0)     AS vegSpecQualifiedCount,
+               COALESCE(SUM(veg_undamaged_qualified_count), 0) AS vegUndamagedQualifiedCount
         FROM t_warehouse_indicator_record
         WHERE del_flag = '0' AND tenant_id = #{tenantId}
           AND DATE_FORMAT(stat_date, '%Y-%m') = #{month}
         """)
     Map<String, Object> sumMonthlyFromDaily(@Param("tenantId") String tenantId, @Param("month") String month);
+
+    /** 汇总指定月份范围内的年度指标基数。 */
+    @Select("""
+        SELECT COALESCE(SUM(slaughter_count), 0) AS slaughterCount,
+               COALESCE(SUM(bar_yield_rate_sum), 0) AS barYieldRateSum,
+               COALESCE(SUM(bar_yield_rate_days), 0) AS barYieldRateDays,
+               COALESCE(SUM(cut_bar_weight), 0) AS cutBarWeight,
+               COALESCE(SUM(cut_product_weight), 0) AS cutProductWeight,
+               COALESCE(SUM(cut_loss), 0) AS cutLoss,
+               COALESCE(SUM(cut_loss_pickup_weight), 0) AS cutLossPickupWeight,
+               COALESCE(SUM(veg_raw_inbound_weight), 0) AS vegRawInboundWeight,
+               COALESCE(SUM(veg_delivery_out_weight), 0) AS vegDeliveryOutWeight,
+               COALESCE(SUM(veg_damaged_portion_count), 0) AS vegDamagedPortionCount,
+               COALESCE(SUM(veg_produced_portion_count), 0) AS vegProducedPortionCount,
+               MAX(CASE WHEN stat_month = #{lastMonth} AND veg_end_stock_date = LAST_DAY(CONCAT(#{lastMonth}, '-01'))
+                   THEN veg_end_stock_weight END) AS vegEndStockWeight
+        FROM t_warehouse_monthly_record
+        WHERE tenant_id = #{tenantId} AND del_flag = '0'
+          AND stat_month >= #{firstMonth} AND stat_month <= #{lastMonth}
+        """)
+    Map<String, Object> sumAnnualFromMonthly(@Param("tenantId") String tenantId,
+                                            @Param("firstMonth") String firstMonth,
+                                            @Param("lastMonth") String lastMonth);
 }

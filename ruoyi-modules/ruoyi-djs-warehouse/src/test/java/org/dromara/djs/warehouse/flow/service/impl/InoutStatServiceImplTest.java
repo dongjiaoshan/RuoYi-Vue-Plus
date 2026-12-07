@@ -309,6 +309,37 @@ class InoutStatServiceImplTest {
         assertThat(cap.getValue().getDateTo()).isNull();
     }
     @Test
+    @DisplayName("V7-R98：出库门店筛选随同一个 query 下传到列表、汇总卡、导出与明细")
+    void outStoreFilterReachesEveryOutQuery() {
+        InoutStatQuery query = new InoutStatQuery();
+        query.setOutStoreId(11L);
+        InoutStatDetailQuery detail = new InoutStatDetailQuery();
+        detail.setOutStoreId(11L);
+        when(inoutStatMapper.selectOutStatPage(any(), eq("1001"), any(InoutStatQuery.class), any()))
+            .thenReturn(new Page<>(1, 10));
+        when(inoutStatMapper.selectOutDetailPage(any(), eq("1001"), any(InoutStatDetailQuery.class), any()))
+            .thenReturn(new Page<>(1, 10));
+
+        service.queryOutPage(query, pageQuery());
+        service.queryOutSummary(query);
+        service.queryOutList(query);
+        service.queryOutDetailPage(detail, pageQuery());
+        service.queryOutDetailList(detail);
+
+        ArgumentCaptor<InoutStatQuery> sent = ArgumentCaptor.forClass(InoutStatQuery.class);
+        verify(inoutStatMapper).selectOutStatPage(any(IPage.class), eq("1001"), sent.capture(), any());
+        verify(inoutStatMapper).selectOutSummary(eq("1001"), sent.capture(), any());
+        verify(inoutStatMapper).selectOutStatList(eq("1001"), sent.capture(), any());
+        ArgumentCaptor<InoutStatDetailQuery> sentDetail = ArgumentCaptor.forClass(InoutStatDetailQuery.class);
+        verify(inoutStatMapper).selectOutDetailPage(any(IPage.class), eq("1001"), sentDetail.capture(), any());
+        verify(inoutStatMapper).selectOutDetailList(eq("1001"), sentDetail.capture(), any());
+        assertThat(sent.getAllValues()).hasSize(3)
+            .allSatisfy(q -> assertThat(q.getOutStoreId()).isEqualTo(11L));
+        assertThat(sentDetail.getAllValues()).hasSize(2)
+            .allSatisfy(q -> assertThat(q.getOutStoreId()).isEqualTo(11L));
+    }
+
+    @Test
     @DisplayName("V7-R25：汇总与列表共用筛选，出库局部纳入门店发货，公共展示范围保持不变")
     void summariesUseWholeFilterAndLocalShipmentScope() {
         InoutStatQuery query = new InoutStatQuery();

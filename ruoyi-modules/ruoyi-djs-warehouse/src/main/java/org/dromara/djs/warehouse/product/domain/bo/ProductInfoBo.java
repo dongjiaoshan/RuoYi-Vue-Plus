@@ -12,6 +12,7 @@ import org.dromara.common.mybatis.core.domain.BaseEntity;
 import org.dromara.djs.warehouse.product.domain.ProductInfo;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * 产品 / 商品入参 BO（WMS-MD-002）。
@@ -183,6 +184,14 @@ public class ProductInfoBo extends BaseEntity {
      * 字典 {@code djs_yes_no}：是否原材料外售 1/0（不传默认 0）。
      */
     private Integer isMaterialSold;
+
+    /**
+     * 外购追溯码配置：追溯关联的果蔬原材料产品 ID 列表（V7 row100）。
+     *
+     * <p>仅「自产 + 支持外购=是 + 类别=果蔬产品」的产品可配。符合条件时：传列表 = 整体替换（{@code []} = 清空），
+     * 不传（{@code null}）= 保留现状；不符合条件时一律清空。</p>
+     */
+    private List<Long> outsourceTraceMaterialIds;
 
     /**
      * 备注。

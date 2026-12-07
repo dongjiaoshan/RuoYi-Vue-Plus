@@ -9,11 +9,11 @@ import org.dromara.djs.store.ledger.domain.StoreDailyLedger;
 import org.dromara.djs.store.ledger.mapper.StoreDailyLedgerMapper;
 import org.dromara.djs.store.loss.domain.StoreLossRecord;
 import org.dromara.djs.store.loss.mapper.StoreLossRecordMapper;
-import org.dromara.djs.warehouse.pack.service.IProductProductionService;
 import org.dromara.djs.warehouse.product.domain.ProductInfo;
 import org.dromara.djs.warehouse.product.mapper.ProductInfoMapper;
-import org.dromara.djs.warehouse.shipment.domain.Shipment;
-import org.dromara.djs.warehouse.shipment.mapper.ShipmentMapper;
+import org.dromara.djs.store.stat.domain.StoreProductionIndicatorDaily;
+import org.dromara.djs.store.stat.mapper.StoreProductionIndicatorMapper;
+import org.dromara.djs.store.stat.mapper.StoreProductionIndicatorMapper.StoreQuantity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +33,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,9 +62,8 @@ class StoreLossServiceImplTest {
 
     @Mock private StoreLossRecordMapper baseMapper;
     @Mock private StoreDailyLedgerMapper storeDailyLedgerMapper;
-    @Mock private ShipmentMapper shipmentMapper;
+    @Mock private StoreProductionIndicatorMapper indicatorMapper;
     @Mock private ProductInfoMapper productInfoMapper;
-    @Mock private IProductProductionService productProductionService;
     @Mock private DictService dictService;
 
     private StoreLossServiceImpl service;
@@ -75,9 +75,6 @@ class StoreLossServiceImplTest {
     private static final Long PRODUCT_B = 8002L;
     private static final Long WHITE_BAR_PRODUCT = 8100L;
     private static final String WHITE_BAR_CODE = "P-WB-001";
-    /** 材料外售成品（原材料 = 白条部位产品）：其当日到店重从白条分割产品总重中剔除。 */
-    private static final Long MATERIAL_SOLD_PRODUCT = 8200L;
-    private static final String MATERIAL_SOLD_CODE = "P-MS-001";
     private static final LocalDate DATE = LocalDate.of(2026, 8, 15);
 
     /** MyBatis-Plus 单测 entity cache 预热（LambdaQueryWrapper 解析列名需要）。 */
@@ -88,14 +85,13 @@ class StoreLossServiceImplTest {
         assistant.setCurrentNamespace("test");
         TableInfoHelper.initTableInfo(assistant, StoreLossRecord.class);
         TableInfoHelper.initTableInfo(assistant, StoreDailyLedger.class);
-        TableInfoHelper.initTableInfo(assistant, Shipment.class);
         TableInfoHelper.initTableInfo(assistant, ProductInfo.class);
     }
 
     @BeforeEach
     void setup() {
-        service = new StoreLossServiceImpl(baseMapper, storeDailyLedgerMapper, shipmentMapper,
-            productInfoMapper, productProductionService, dictService);
+        service = new StoreLossServiceImpl(baseMapper, storeDailyLedgerMapper, indicatorMapper,
+            productInfoMapper, dictService);
         tenantHelperMock = Mockito.mockStatic(TenantHelper.class);
         tenantHelperMock.when(TenantHelper::getTenantId).thenReturn(TENANT_ID);
         when(baseMapper.insert(any(StoreLossRecord.class))).thenReturn(1);
@@ -124,18 +120,25 @@ class StoreLossServiceImplTest {
             product(WHITE_BAR_PRODUCT, WHITE_BAR_CODE, "kg")));
 
         // 白条到店重 100.000，白条分割产品总重 30.000 → loss = 70.000。
-        Shipment ship = new Shipment();
-        ship.setStoreId(STORE_ID);
-        ship.setShipQuantity(new BigDecimal("100.000"));
-        when(shipmentMapper.selectList(any())).thenReturn(List.of(ship));
+        when(indicatorMapper.selectWhiteBarReceipts(TENANT_ID, DATE, null))
+            .thenReturn(List.of(new StoreQuantity(STORE_ID, new BigDecimal("100.000"))));
 
         when(dictService.getAllDictByDictType("djs_white_bar_return_product"))
             .thenReturn(Map.of(WHITE_BAR_CODE, "白条产品"));
+        when(indicatorMapper.selectWhiteBarCutProductIds(TENANT_ID, List.of(WHITE_BAR_CODE)))
+            .thenReturn(List.of(WHITE_BAR_PRODUCT));
 
         service.aggregate(DATE);
 
         // 幂等先物理删该日旧行
         verify(baseMapper, times(1)).physicalDeleteByDate(TENANT_ID, DATE);
+        ArgumentCaptor<StoreProductionIndicatorDaily> snapshot =
+            ArgumentCaptor.forClass(StoreProductionIndicatorDaily.class);
+        verify(indicatorMapper).insert(snapshot.capture());
+        assertThat(snapshot.getValue().getWhiteBarReceivedWeight()).isEqualByComparingTo("100");
+        assertThat(snapshot.getValue().getSplitProductWeight()).isEqualByComparingTo("30");
+        assertThat(snapshot.getValue().getSplitLossWeight()).isEqualByComparingTo("70");
+
 
         ArgumentCaptor<StoreLossRecord> cap = ArgumentCaptor.forClass(StoreLossRecord.class);
         verify(baseMapper, times(3)).insert(cap.capture());
@@ -173,13 +176,12 @@ class StoreLossServiceImplTest {
         StoreDailyLedger wbInbound = inboundLedger(WHITE_BAR_PRODUCT, new BigDecimal("50.000"));
         // 第 1 次（门店日损耗）空；第 2 次（白条部位入库汇总）返 [wbInbound]。
         when(storeDailyLedgerMapper.selectList(any())).thenReturn(List.of(), List.of(wbInbound));
-        Shipment ship = new Shipment();
-        ship.setStoreId(STORE_ID);
-        ship.setShipQuantity(new BigDecimal("20.000"));
-        when(shipmentMapper.selectList(any())).thenReturn(List.of(ship));
+        when(indicatorMapper.selectWhiteBarReceipts(TENANT_ID, DATE, null))
+            .thenReturn(List.of(new StoreQuantity(STORE_ID, new BigDecimal("20.000"))));
         when(dictService.getAllDictByDictType("djs_white_bar_return_product"))
             .thenReturn(Map.of(WHITE_BAR_CODE, "白条产品"));
-        when(productInfoMapper.selectList(any())).thenReturn(List.of(product(WHITE_BAR_PRODUCT, WHITE_BAR_CODE, "kg")));
+        when(indicatorMapper.selectWhiteBarCutProductIds(TENANT_ID, List.of(WHITE_BAR_CODE)))
+            .thenReturn(List.of(WHITE_BAR_PRODUCT));
 
         service.aggregate(DATE);
 
@@ -199,18 +201,14 @@ class StoreLossServiceImplTest {
         // → 白条分割产品总重 = 42.000 − 1.001 = 40.999；loss = 44.000 − 40.999 = 3.001。
         StoreDailyLedger wbInbound = inboundLedger(WHITE_BAR_PRODUCT, new BigDecimal("42.000"));
         when(storeDailyLedgerMapper.selectList(any())).thenReturn(List.of(), List.of(wbInbound));
-        Shipment ship = new Shipment();
-        ship.setStoreId(STORE_ID);
-        ship.setShipQuantity(new BigDecimal("44.000"));
-        when(shipmentMapper.selectList(any())).thenReturn(List.of(ship));
+        when(indicatorMapper.selectWhiteBarReceipts(TENANT_ID, DATE, null))
+            .thenReturn(List.of(new StoreQuantity(STORE_ID, new BigDecimal("44.000"))));
         when(dictService.getAllDictByDictType("djs_white_bar_return_product"))
             .thenReturn(Map.of(WHITE_BAR_CODE, "白条产品"));
-        // productInfoMapper 两次调用：① 白条部位字典 resolve ② 材料外售成品（product_material ∈ 白条部位）
-        when(productInfoMapper.selectList(any())).thenReturn(
-            List.of(product(WHITE_BAR_PRODUCT, WHITE_BAR_CODE, "kg")),
-            List.of(product(MATERIAL_SOLD_PRODUCT, MATERIAL_SOLD_CODE, "份")));
-        when(productProductionService.sumDeliveredWeightToStore(STORE_ID, MATERIAL_SOLD_PRODUCT, DATE))
-            .thenReturn(new BigDecimal("1.001"));
+        when(indicatorMapper.selectWhiteBarCutProductIds(TENANT_ID, List.of(WHITE_BAR_CODE)))
+            .thenReturn(List.of(WHITE_BAR_PRODUCT));
+        when(indicatorMapper.selectMaterialSoldReceipts(TENANT_ID, DATE, null, Set.of(WHITE_BAR_PRODUCT)))
+            .thenReturn(List.of(new StoreQuantity(STORE_ID, new BigDecimal("1.001"))));
 
         service.aggregate(DATE);
 
@@ -229,17 +227,14 @@ class StoreLossServiceImplTest {
         // 入库 10.000 − 材料外售到店 15.000 = -5 → 分割产品总重钳 0；loss = 30.000 − 0 = 30.000。
         StoreDailyLedger wbInbound = inboundLedger(WHITE_BAR_PRODUCT, new BigDecimal("10.000"));
         when(storeDailyLedgerMapper.selectList(any())).thenReturn(List.of(), List.of(wbInbound));
-        Shipment ship = new Shipment();
-        ship.setStoreId(STORE_ID);
-        ship.setShipQuantity(new BigDecimal("30.000"));
-        when(shipmentMapper.selectList(any())).thenReturn(List.of(ship));
+        when(indicatorMapper.selectWhiteBarReceipts(TENANT_ID, DATE, null))
+            .thenReturn(List.of(new StoreQuantity(STORE_ID, new BigDecimal("30.000"))));
         when(dictService.getAllDictByDictType("djs_white_bar_return_product"))
             .thenReturn(Map.of(WHITE_BAR_CODE, "白条产品"));
-        when(productInfoMapper.selectList(any())).thenReturn(
-            List.of(product(WHITE_BAR_PRODUCT, WHITE_BAR_CODE, "kg")),
-            List.of(product(MATERIAL_SOLD_PRODUCT, MATERIAL_SOLD_CODE, "份")));
-        when(productProductionService.sumDeliveredWeightToStore(STORE_ID, MATERIAL_SOLD_PRODUCT, DATE))
-            .thenReturn(new BigDecimal("15.000"));
+        when(indicatorMapper.selectWhiteBarCutProductIds(TENANT_ID, List.of(WHITE_BAR_CODE)))
+            .thenReturn(List.of(WHITE_BAR_PRODUCT));
+        when(indicatorMapper.selectMaterialSoldReceipts(TENANT_ID, DATE, null, Set.of(WHITE_BAR_PRODUCT)))
+            .thenReturn(List.of(new StoreQuantity(STORE_ID, new BigDecimal("15.000"))));
 
         service.aggregate(DATE);
 
@@ -254,7 +249,6 @@ class StoreLossServiceImplTest {
     @DisplayName("aggregate 当天无白条到店 → 不记录白条分割损耗行")
     void testAggregate_NoWhiteBarArrival() {
         when(storeDailyLedgerMapper.selectList(any())).thenReturn(List.of());
-        when(shipmentMapper.selectList(any())).thenReturn(List.of());   // 无白条发货
 
         service.aggregate(DATE);
 

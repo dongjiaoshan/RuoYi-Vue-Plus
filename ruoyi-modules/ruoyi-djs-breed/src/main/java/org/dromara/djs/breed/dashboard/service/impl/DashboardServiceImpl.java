@@ -15,6 +15,7 @@ import org.dromara.djs.breed.production.domain.SowPerformance;
 import org.dromara.djs.breed.dashboard.domain.vo.Activity7dVo;
 import org.dromara.djs.breed.dashboard.domain.vo.AgeBucketVo;
 import org.dromara.djs.breed.dashboard.domain.vo.AnnualIndicatorVo;
+import org.dromara.djs.breed.dashboard.domain.vo.AnnualProductionMetricsVo;
 import org.dromara.djs.breed.dashboard.domain.vo.BreedingAnnualVo;
 import org.dromara.djs.breed.dashboard.domain.vo.CohortLedgerVo;
 import org.dromara.djs.breed.dashboard.domain.vo.DailyOverviewVo;
@@ -37,6 +38,7 @@ import org.dromara.djs.breed.production.domain.vo.FattenAgeStageVo;
 import org.dromara.djs.breed.production.mapper.SowPerformanceMapper;
 import org.dromara.djs.breed.production.service.IFattenAgeStageService;
 import org.dromara.djs.breed.production.service.IProductionCycleConfigService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -57,6 +59,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.TreeSet;
 
 /**
  * 养殖 dashboard 聚合查询 + 聚合写入实现（BRD-DASH-001）。
@@ -108,6 +111,11 @@ public class DashboardServiceImpl implements IDashboardService {
     private final SowPerformanceMapper sowPerformanceMapper;
     private final IProductionCycleConfigService productionCycleConfigService;
     private final IFattenAgeStageService fattenAgeStageService;
+    private final ProductionIndicatorCalculator productionIndicators;
+    private final StockStructureWriter stockStructure;
+
+    @Value("${djs.schedule.breed-aggregate-rebuild-days:60}")
+    private int rebuildDays = 60;
 
     /** 配种→分娩天数配置键（row183）：缺省 114 天。 */
     private static final String CONFIG_KEY_BREED_TO_FARROW = "sow_breed_to_farrow_days";
@@ -265,6 +273,7 @@ public class DashboardServiceImpl implements IDashboardService {
             vo.setCullingCount(0);
             vo.setMarketingCount(0);
             vo.setMarketingWeight(BigDecimal.ZERO);
+            vo.setAvgMarketingWeight(BigDecimal.ZERO);
             vo.setPsy(BigDecimal.ZERO);
             vo.setMortalityRate(BigDecimal.ZERO);
             vo.setTotalFatteningDeath(0);
@@ -278,8 +287,12 @@ public class DashboardServiceImpl implements IDashboardService {
         vo.setCullingCount(zeroIfNull(ai.getCullingCount()));
         vo.setMarketingCount(zeroIfNull(ai.getMarketingCount()));
         vo.setMarketingWeight(Optional.ofNullable(ai.getMarketingWeight()).orElse(BigDecimal.ZERO));
+        vo.setAvgMarketingWeight(Optional.ofNullable(ai.getAvgMarketingWeight()).orElse(BigDecimal.ZERO));
         vo.setPsy(Optional.ofNullable(ai.getPsy()).orElse(BigDecimal.ZERO));
-        vo.setMortalityRate(Optional.ofNullable(ai.getMortalityRate()).orElse(BigDecimal.ZERO));
+        // 旧看板的文字和仪表盘都以比例读值，回刷后将库内百分比还原为接口比例。
+        BigDecimal mortality = bdZero(ai.getMortalityRate());
+        vo.setMortalityRate(ai.getPsyStatTo() == null ? mortality : mortality.movePointLeft(2));
+        populateAnnualMetrics(vo, ai);
         vo.setTotalFatteningDeath(zeroIfNull(ai.getTotalFatteningDeath()));
         return vo;
     }
@@ -582,7 +595,6 @@ public class DashboardServiceImpl implements IDashboardService {
             vo.setAvgLiveBornPerLitter(BigDecimal.ZERO);
             vo.setAvgWeanedPerLitter(BigDecimal.ZERO);
             vo.setFarrowingLossRate(BigDecimal.ZERO);
-            vo.setPsyStatDays(0);
             return vo;
         }
         // ②年度繁殖与配种：其余字段仍以年表 t_farm_year_production 落盘值为权威源（甲方口径）。
@@ -590,8 +602,7 @@ public class DashboardServiceImpl implements IDashboardService {
         // R72：年度繁殖卡首格由「配种率」改「PSY」，取年表 psy（头/母猪·年）。mateRate 仍保留兼容不再前端展示。
         //   分娩率 / 配种率两格已在上面从台账取过，此处不再覆盖。
         vo.setPsy(bdZero(ai.getPsy()));
-        vo.setPsyStatFrom(ai.getPsyStatFrom() == null ? null : ai.getPsyStatFrom().toString());
-        vo.setPsyStatDays(zeroIfNull(ai.getPsyStatDays()));
+        populateAnnualMetrics(vo, ai);
         vo.setWeanMateInterval(bdZero(ai.getWeanBreedInterval()));
         vo.setAvgNonProductiveDays(bdZero(ai.getAvgNpdDays()));
         // ③年度产房与仔猪质量
@@ -601,6 +612,26 @@ public class DashboardServiceImpl implements IDashboardService {
         vo.setAvgWeanedPerLitter(bdZero(ai.getAvgWeanedPerLitter()));
         vo.setFarrowingLossRate(bdZero(ai.getFarrowLossRate()));
         return vo;
+    }
+
+    private static void populateAnnualMetrics(AnnualProductionMetricsVo vo, AnnualIndicator annual) {
+        vo.setPsyStatFrom(annual.getPsyStatFrom() == null ? null : annual.getPsyStatFrom().toString());
+        vo.setPsyStatTo(annual.getPsyStatTo() == null ? null : annual.getPsyStatTo().toString());
+        vo.setPsyStatDays(zeroIfNull(annual.getPsyStatDays()));
+        vo.setAvgProdSowStock(annual.getAvgProdSowStock());
+        vo.setAvgFatteningStock(annual.getAvgFatteningStock());
+        vo.setProductionSowCullRate(annual.getProductionSowCullRate());
+        vo.setFatteningCullRate(annual.getFatteningCullRate());
+        vo.setFatteningDeathRate(annual.getFatteningDeathRate());
+        vo.setFarrowingsPerSow(annual.getFarrowingsPerSow());
+        vo.setFeedWeightKg(annual.getFeedWeightKg());
+        vo.setOrganicFeedWeightKg(annual.getOrganicFeedWeightKg());
+        vo.setVaccinePigTimes(annual.getVaccinePigTimes());
+        vo.setHealthPigTimes(annual.getHealthPigTimes());
+        vo.setTreatmentPigTimes(annual.getTreatmentPigTimes());
+        vo.setAvgMarketingAgeDays(annual.getAvgMarketingAgeDays());
+        vo.setMarketingMissingBirthCount(annual.getMarketingMissingBirthCount());
+        vo.setAvgGestationDays(annual.getAvgGestationDays());
     }
 
     /** 年表 BigDecimal 字段取值：null → ZERO。 */
@@ -874,6 +905,8 @@ public class DashboardServiceImpl implements IDashboardService {
         MonthlyProductionStatVo vo = new MonthlyProductionStatVo();
         vo.setCurrentMonth(yearMonth.toString());
         vo.setPreviousMonth(prev.toString());
+        vo.setCurrentIndicators(monthIndicators(curr));
+        vo.setPreviousIndicators(monthIndicators(prev0));
         List<MonthlyProductionStatVo.StatRow> rows = vo.getRows();
         // 分娩率例外 —— 甲方 row230 明确「不再读取养殖月表数据，改为基于 t_farm_farrowing_rate 表计算」，
         //   当月/上月两列都实时扫台账（口径 D-0090+D-0091，与月表落盘那列同一个方法算，不会分叉）。
@@ -891,6 +924,58 @@ public class DashboardServiceImpl implements IDashboardService {
         rows.add(new MonthlyProductionStatVo.StatRow("窝均断奶", mv(curr, MonthlyProduction::getAvgWeanedPerLitter), mv(prev0, MonthlyProduction::getAvgWeanedPerLitter), "头/窝"));
         rows.add(new MonthlyProductionStatVo.StatRow("产房损失率", mv(curr, MonthlyProduction::getFarrowLossRate), mv(prev0, MonthlyProduction::getFarrowLossRate), "%"));
         return vo;
+    }
+
+    private static MonthlyProductionStatVo.ProductionIndicators monthIndicators(MonthlyProduction month) {
+        if (month == null) {
+            return null;
+        }
+        return new MonthlyProductionStatVo.ProductionIndicators(
+            month.getFarrowSowCount(), month.getReserveFirstBreedCount(), month.getFirstParityFarrowSowCount(),
+            month.getWeaningSowCount(), month.getNormalWeaningSowCount(), month.getLactationDaysSum(),
+            month.getLactationValidLitterCount(), month.getAvgLactationDaysWeaned(),
+            month.getLactationDaysSumByFarrow(), month.getAvgLactationDaysFarrowed(), month.getBirthLitterWeanedPigletCount(),
+            month.getAvgBirthLitterWeanedPiglets(), month.getAbortionCount(), month.getWeanAgeDaysSum(),
+            month.getWeanAgeValidCount(),
+            month.getAvgWeanAgeDays() == null ? null : month.getAvgWeanAgeDays().setScale(1, RoundingMode.HALF_UP),
+            month.getAvgMarketingWeight(),
+            month.getMarketingCount(), month.getMarketingWeight(), month.getWeanedCount(), month.getAvgWeanedPerLitter(),
+            month.getAvgProdSowStock(), month.getFarrowLossRate(), month.getBornCount(),
+            month.getDeathCount(), month.getCullingCount(), month.getWeanBreedInterval(),
+            month.getFarrowRate(), month.getMateLitterCount(), month.getCohortFarrowCount(),
+            month.getTotalBornCount(), month.getAvgBornPerLitter(), month.getAvgLiveBornPerLitter(),
+            month.getMonthNpdDays(), month.getNpdDays(), month.getBreedingSowCount(),
+            month.getRepeatBreedingSowCount(), month.getRepeatBreedingRate(), month.getEntryFirstBreedDaysSum(),
+            month.getEntryFirstBreedValidCount(), month.getAvgEntryFirstBreedDays(), month.getReserveFirstBreedAgeDaysSum(),
+            month.getReserveFirstBreedAgeValidCount(), month.getAvgReserveFirstBreedAgeDays(), month.getWeanBreedDaysSum(),
+            month.getWeanBreedValidCount(), month.getDailyFarrowSowCount(), month.getDailyLiveBornCount(),
+            month.getFarrowParitySum(), month.getFarrowParityValidCount(), month.getAvgFarrowParity(),
+            month.getSmallLiveBornLitterCount(), month.getSmallLiveBornLitterRate(), month.getHealthyBornCount(),
+            month.getHealthyBornRecordCount(), month.getAvgHealthyBornPerLitter(), month.getDeadBornCount(),
+            month.getDeadBornRate(), month.getAvgDeadBornPerLitter(), month.getMummyBornCount(),
+            month.getMummyBornRate(), month.getAvgMummyBornPerLitter(), month.getFarrowBornCount(),
+            month.getGestationDaysSum(), month.getGestationValidCount(), month.getAvgGestationDays(),
+            month.getBirthWeightSum(), month.getBirthWeightPigletCount(), month.getAvgBirthWeight(),
+            month.getWeanedWeightSum(), month.getAvgWeanedWeight(), month.getFarrowLossCount(),
+            month.getFarrowLossLiveBornCount(), month.getUnlinkedPigletDeathCullCount(), month.getMarketingAgeDaysSum(),
+            month.getMarketingAgeValidCount(), month.getMarketingMissingBirthCount(), month.getAvgMarketingAgeDays(),
+            month.getMarketingNetGainKg(), month.getMarketingGainDays(), month.getAvgDailyGainGrams(),
+            month.getPigletDeathCount(), month.getProductionSowCullCount(), month.getProductionSowCullRate(),
+            month.getProductionSowDeathCount(), month.getProductionSowDeathRate(), month.getOpeningPigletStock(),
+            month.getFarrowingHousePigletCount(), month.getFarrowingHouseDeathRate(), month.getFatteningDeathCount(),
+            month.getFatteningDeathRate(), month.getFatteningCullCount(), month.getFatteningCullRate(),
+            month.getFatteningStockSum(), month.getAvgFatteningStock(), month.getFeedWeightKg(),
+            month.getOrganicFeedWeightKg(), month.getVaccinePigTimes(), month.getHealthPigTimes(),
+            month.getTreatmentPigTimes(), month.getDeathCullCount(), month.getReturnHeatCount(),
+            month.getEmptySowCount(), month.getEndProductionSowStock(), month.getEndProductionSowStockDate(),
+            month.getProductionSowStockSum(), month.getIndicatorDayCount(), month.getPigletDeathAgeDaysSum(),
+            month.getPigletDeathAgeValidCount(), month.getPigletDeathMissingBirthCount(), month.getAvgPigletDeathAgeDays(),
+            month.getWeaningTransferAgeDaysSum(), month.getWeaningTransferAgeValidCount(), month.getAvgWeaningTransferAgeDays(),
+            month.getWeaningTransferWeightSum(), month.getWeaningTransferWeightValidCount(), month.getAvgWeaningTransferWeight(),
+            month.getHealthyBornTotalCount(), month.getHealthyBornRate(), month.getWeakBornCount(),
+            month.getAvgWeakBornPerLitter(), month.getWeakBornRate(), month.getNewProductionSowCount(),
+            month.getProductionSowReplacementRate(), month.getCulledSowParitySum(), month.getCulledSowParityValidCount(),
+            month.getAvgCulledSowParity(), month.getPregnancyLossSowCount(), month.getPregnancyLossRate());
     }
 
     /** 月表 BigDecimal 字段取值：m 或值为 null → ZERO。 */
@@ -952,6 +1037,11 @@ public class DashboardServiceImpl implements IDashboardService {
         }
         Object v = m.get(key);
         return v instanceof Number n ? n.intValue() : 0;
+    }
+
+    private static Integer nullableInt(Map<String, Object> values, String key) {
+        Object value = values == null ? null : values.get(key);
+        return value instanceof Number number ? number.intValue() : null;
     }
 
     /**
@@ -1150,18 +1240,40 @@ public class DashboardServiceImpl implements IDashboardService {
     @Transactional(rollbackFor = Exception.class)
     public void aggregateRollups(String tenantId, LocalDate asOf,
                                  Collection<YearMonth> months, Collection<Short> years) {
+        var affectedMonths = new TreeSet<>(months);
+        var affectedYears = new TreeSet<>(years);
+        for (YearMonth month : months) {
+            LocalDateTime start = month.atDay(1).atStartOfDay();
+            LocalDateTime end = month.plusMonths(1).atDay(1).atStartOfDay();
+            LocalDateTime cutoff = LocalDate.now().atStartOfDay();
+            if (end.isAfter(cutoff)) {
+                end = cutoff;
+            }
+            for (LocalDate weanDate : productionIndicators.priorMaternalWeanDates(tenantId, start, end,
+                asOf.minusDays(Math.max(rebuildDays, 1) - 1L), end)) {
+                affectedMonths.add(YearMonth.from(weanDate));
+                affectedYears.add((short) weanDate.getYear());
+            }
+            // 回刷月末日报也会改变已存在的次月期初仔猪存栏（第 80 行）。
+            YearMonth next = month.plusMonths(1);
+            if (!asOf.isBefore(month.atEndOfMonth()) && !months.contains(next)
+                && next.atDay(1).isBefore(cutoff.toLocalDate()) && selectMonth(tenantId, next) != null) {
+                affectedMonths.add(next);
+                affectedYears.add((short) next.getYear());
+            }
+        }
         // 必须排在月/年 upsert 之前：那两步的分娩率现在直接读 t_farm_farrowing_rate，
         // 先刷表再汇总，否则本轮算的是上一轮的结局快照。
-        refreshFarrowingRate(tenantId, months);
+        refreshFarrowingRate(tenantId, affectedMonths);
         // 同理，断奶记录的三个汇总列是逐头明细的冗余（甲方 V6 行239 第 2 点），
         // 明细改过之后不拉齐，月/年断奶类指标就会算在陈旧值上。窗口 30 天见 D-0102。
         weaningAggregateSyncMapper.resyncFromDetail(
             tenantId, asOf.minusDays(WEANING_RESYNC_DAYS - 1L), asOf.plusDays(1));
         upsertSowPerformance(tenantId, asOf);
-        for (YearMonth m : months) {
+        for (YearMonth m : affectedMonths) {
             upsertMonthlyProduction(tenantId, m);
         }
-        for (Short y : years) {
+        for (Short y : affectedYears) {
             upsertAnnualIndicator(tenantId, y);
         }
     }
@@ -1311,8 +1423,7 @@ public class DashboardServiceImpl implements IDashboardService {
     /**
      * 落盘养殖农场日数据 t_farm_indicator_record（BRD-STAT-001，row10 全 30+ 列）。
      *
-     * <p>事件类按 statDate 自然日 [00:00, 次日 00:00) 区间聚合；期末存栏取 T-1 当日 current_status 快照
-     * （A#4：不做历史回算，直接读 t_farm_pig_info 当前态）。BigDecimal 全部 setScale(3) 控精度。</p>
+     * <p>事件类按 statDate 自然日聚合；期末存栏读重放快照并按个体断奶校正。期初取前一自然日的日表。</p>
      */
     private void upsertFarmIndicator(String tenantId, LocalDate statDate) {
         LocalDate dayFrom = statDate;
@@ -1323,11 +1434,16 @@ public class DashboardServiceImpl implements IDashboardService {
 
         FarmIndicatorRecord r = new FarmIndicatorRecord();
         r.setStatDate(statDate);
+        FarmIndicatorRecord previous = farmIndicatorRecordMapper.selectEndStockForUpdate(tenantId, statDate.minusDays(1));
+        if (previous != null) {
+            r.setBeginProductionSowCount(previous.getEndProductionSowCount());
+            r.setBeginFatteningCount(previous.getEndFatteningCount());
+        }
 
         // ---- 当日事件类（头数） ----
         r.setFarrowSowCount(aggregateQueryMapper.countDistinctEventInDay("t_farm_pig_farrow", "farrow_date", "pig_id", tenantId, dayFrom, dayTo));
         r.setBreedingSowCount(aggregateQueryMapper.countDistinctEventInDay("t_farm_pig_breeding", "breeding_date", "pig_id", tenantId, dayFrom, dayTo));
-        r.setWeaningSowCount(aggregateQueryMapper.countDistinctEventInDay("t_farm_pig_weaning", "weaning_date", "pig_id", tenantId, dayFrom, dayTo));
+        r.setWeaningSowCount(productionIndicators.weaningSowCount(tenantId, dtFrom, dtTo));
         r.setAbnormalSowCount(aggregateQueryMapper.countDistinctAbnormalSowInRange(tenantId, dtFrom, dtTo));
         r.setIntroduceSowCount(aggregateQueryMapper.sumIntroducedSowInRange(tenantId, dayFrom, dayTo));
         r.setIntroduceBoarCount(aggregateQueryMapper.sumIntroducedBoarInRange(tenantId, dayFrom, dayTo));
@@ -1342,25 +1458,28 @@ public class DashboardServiceImpl implements IDashboardService {
         // 一窝分几次断时只有明细数得准。
         Map<String, Object> weanDetail = aggregateQueryMapper.aggregateWeanDetailForDay(tenantId, dtFrom, dtTo);
         r.setWeanedPigletCount(mapInt(weanDetail, "cnt"));
+        fillDailyProductionIndicators(r, tenantId, dtFrom, dtTo);
         r.setGrowthRecordCount(aggregateQueryMapper.countDistinctEventInDay("t_farm_pig_growth", "measure_date", "id", tenantId, dayFrom, dayTo));
         r.setCastratePigCount(aggregateQueryMapper.countStatusEventInRange(tenantId, "CASTRATE", dtFrom, dtTo));
         r.setMedicatedPigCount(aggregateQueryMapper.countMedicatedPigInDay(tenantId, dtFrom, dtTo));
 
-        // ---- 当日出栏聚合（头数 / 总重 / 背膘） ----
-        Map<String, Object> mkt = aggregateQueryMapper.aggregateMarketingForDay(tenantId, dtFrom, dtTo);
-        int marketingCount = mapInt(mkt, "cnt");
-        BigDecimal marketingWeight = mapBd(mkt, "weight");
-        BigDecimal backfatSum = mapBd(mkt, "backfatSum");
-        int backfatCnt = mapInt(mkt, "backfatCnt");
+        // 出栏统计按事件时点的育肥群收口，背膘保留独立取样口径。
+        var marketing = productionIndicators.marketing(tenantId, dtFrom, dtTo, false);
+        int marketingCount = marketing.count();
+        BigDecimal marketingWeight = marketing.weight();
+        Map<String, Object> backfat = aggregateQueryMapper.aggregateBackfatForDay(tenantId, dtFrom, dtTo);
+        BigDecimal backfatSum = mapBd(backfat, "backfatSum");
+        int backfatCnt = mapInt(backfat, "backfatCnt");
         r.setMarketingPigCount(marketingCount);
         r.setMarketingWeight(scale3(marketingWeight));
+        fillDailyMonthlyEquivalents(r, tenantId, statDate, dtFrom, dtTo, marketing);
         r.setAvgMarketingWeight(scale3(divide(marketingWeight, marketingCount)));
         r.setAvgBackfatThickness(scale3(divide(backfatSum, backfatCnt)));
 
         // ---- 当日出栏猪断奶总重 + 饲养/生长总天数 → 净增重 / 日增重（row112 NPD 口径重构） ----
         // 净增重 = Σ(出栏重 − 断奶重) 仅对「有断奶快照的出栏育肥猪」同一集合，
         // 故被减数用同集合的出栏重 marketingWeightWeaned（非全部出栏 marketingWeight，
-        // 后者含淘汰母猪/种猪出栏会让净增重虚高）。出栏总重列仍取全量 marketingWeight。
+        // 后者可能含没有断奶溯源快照的出栏育肥猪）。
         //   饲养总天数 feedTotalDays = Σ(出栏日−断奶日+1)（从断奶起算）；
         //   生长总天数 growthTotalDays（row186 口径）= Σ(出栏日−出生日+1)（从出生起算，整个生命周期，独立展示指标）。
         //   日增重 = 净增重 / 饲养总天数（row189 最终确认）：净增重按「断奶后」增重、饲养天数按「断奶」起算，分子分母同起点；分母 0 → 日增重 0。
@@ -1385,7 +1504,7 @@ public class DashboardServiceImpl implements IDashboardService {
         r.setDeathSowCount(aggregateQueryMapper.countDeathByPigTypeInDay(tenantId, "sow", dtFrom, dtTo));
         r.setDeathPigletCount(aggregateQueryMapper.countDeathByPigTypeInDay(tenantId, "piglet", dtFrom, dtTo));
 
-        // ---- 期末存栏快照（T-1 当日 current_status 当前快照，A#4 不回算） ----
+        // ---- 期末母猪状态和公猪存栏读当日重放快照 ----
         fillEndStock(r, tenantId, statDate);
 
         // ---- 妊娠损失天数（甲方 V6 行232，口径 D-0096）= 当天由配种转出为返空流死淘的母猪，
@@ -1414,20 +1533,103 @@ public class DashboardServiceImpl implements IDashboardService {
             r.setId(existing.getId());
             farmIndicatorRecordMapper.updateById(r);
         }
+        farmIndicatorRecordMapper.updateBeginningStock(tenantId, dayTo, r.getEndProductionSowCount(), r.getEndFatteningCount());
     }
 
     /**
-     * 填期末存栏 7 项快照（按 pig_type + current_status 一次分组查回，service 端汇总）。
-     *
-     * <p>口径（ADR-0016 解耦：current_status 是种母猪繁殖态轴，非种母猪平时空串）：</p>
-     * <ul>
-     *   <li>生产母猪头数 = sow 且 status ∈ {PZ,FM,DN,LC,KH,FQ}（非后备 HB、非终止 END、非空串）；</li>
-     *   <li>后备母猪 = sow 且 status='HB'；非生产母猪 = sow 且 status ∈ {KH,FQ,LC,DN}；</li>
-     *   <li>种公猪 = boar、肥猪 = fattening、仔猪 = piglet（status&lt;&gt;'END' 已在查询过滤）。</li>
-     * </ul>
+     * D-0238：看板按日要的月度指标，用与月表完全相同的计算函数、区间取当天，落日度基数。
+     * 计数类各日之和等于月表；按母猪去重的（重复配种）日内去重，比率与均值由导出按当日基数相除。
      */
+    private void fillDailyMonthlyEquivalents(FarmIndicatorRecord r, String tenantId, LocalDate day,
+                                             LocalDateTime from, LocalDateTime to,
+                                             ProductionIndicatorCalculator.Marketing marketing) {
+        r.setRepeatBreedingSowCount(productionIndicators.repeatBreedingCount(tenantId, from, to));
+        var first = productionIndicators.firstBreedingMeasures(tenantId, from, to);
+        r.setEntryFirstBreedDaysSum(mapInt(first, "entryDays"));
+        r.setEntryFirstBreedValidCount(mapInt(first, "entryCount"));
+        r.setReserveFirstBreedAgeDaysSum(mapInt(first, "reserveAge"));
+        r.setReserveFirstBreedAgeValidCount(mapInt(first, "reserveAgeCount"));
+        Map<String, Object> weanMate = aggregateQueryMapper.sumWeanMateIntervalRange(tenantId, from, to);
+        r.setWeanBreedDaysSum(mapInt(weanMate, "totalDays"));
+        r.setWeanBreedValidCount(mapInt(weanMate, "totalCount"));
+        var farrow = productionIndicators.farrowMeasures(tenantId, from, to, false);
+        r.setFarrowParitySum(mapInt(farrow, "paritySum"));
+        r.setFarrowParityValidCount(mapInt(farrow, "parityCount"));
+        r.setSmallLiveBornLitterCount(mapInt(farrow, "smallLitters"));
+        r.setHealthyBornCount(nullableInt(farrow, "healthy"));
+        r.setHealthyBornTotalCount(mapInt(farrow, "healthyTotal"));
+        r.setGestationDaysSum(mapInt(farrow, "gestationDays"));
+        r.setGestationValidCount(mapInt(farrow, "gestationCount"));
+        r.setMarketingAgeDaysSum(marketing.age().days());
+        r.setMarketingAgeValidCount(marketing.age().count());
+        r.setMarketingNetGainKg(scale3(marketing.netGain()));
+        r.setMarketingGainDays(marketing.gainDays());
+        r.setAvgDailyGainGrams(marketing.gainDays() == 0 ? null : ProductionIndicatorCalculator.dailyAverage(
+            marketing.netGain().movePointRight(3), marketing.gainDays(), 1));
+        var terminals = productionIndicators.dailyTerminals(tenantId, from, to);
+        r.setProductionSowDeathCount(terminals.sowDeaths());
+        r.setProductionSowCullCount(terminals.sowCulls());
+        r.setPigletDeathCount(terminals.pigletDeaths());
+        r.setFatteningDeathCount(terminals.fatteningDeaths());
+        r.setFatteningCullCount(terminals.fatteningCulls());
+        var medicine = productionIndicators.medicineTimes(tenantId, from, to, false);
+        r.setVaccinePigTimes(mapInt(medicine, "vaccine"));
+        r.setHealthPigTimes(mapInt(medicine, "health"));
+        r.setTreatmentPigTimes(mapInt(medicine, "treatment"));
+        Map<String, Object> farrowRate = farrowingRateMapper.selectFarrowRate(tenantId, day, day.plusDays(1), day);
+        r.setMateLitterCount(mapInt(farrowRate, FarrowingRateMapper.K_DENOM));
+        r.setCohortFarrowCount(mapInt(farrowRate, FarrowingRateMapper.K_NUMER));
+    }
+
+    private void fillDailyProductionIndicators(FarmIndicatorRecord row, String tenantId,
+                                               LocalDateTime from, LocalDateTime to) {
+        var farrow = productionIndicators.farrowTotals(tenantId, from, to);
+        row.setFarrowDeadBornCount(nullableInt(farrow, "deadBorn"));
+        row.setFarrowMummyBornCount(nullableInt(farrow, "mummyBorn"));
+        row.setFarrowDeformedBornCount(nullableInt(farrow, "deformedBorn"));
+        row.setFarrowWeakCulledCount(nullableInt(farrow, "weakCulled"));
+        row.setFarrowWeakRaisedCount(mapInt(farrow, "weakRaised"));
+
+        var abnormal = productionIndicators.dailyAbnormalTotals(tenantId, from, to);
+        row.setReturnHeatCount(mapInt(abnormal, "returnHeat"));
+        row.setEmptySowCount(mapInt(abnormal, "emptySow"));
+        row.setAbortionCount(mapInt(abnormal, "abortion"));
+        row.setNewProductionSowCount(productionIndicators.firstReserveBreeding(tenantId, from, to));
+
+        var measures = productionIndicators.pigletMeasures(tenantId, from, to);
+        int ageSum = mapInt(measures, "ageDaysSum");
+        int ageCount = mapInt(measures, "ageValidCount");
+        BigDecimal weightSum = mapBd(measures, "weightSum");
+        int weightCount = mapInt(measures, "weightValidCount");
+        row.setWeanAgeDaysSum(ageSum);
+        row.setWeanAgeValidCount(ageCount);
+        row.setAvgWeanAgeDays(ProductionIndicatorCalculator.dailyAverage(BigDecimal.valueOf(ageSum), ageCount, 1));
+        row.setWeanValidWeightSum(weightSum);
+        row.setWeanWeightValidCount(weightCount);
+        row.setAvgEntryWeight(ProductionIndicatorCalculator.dailyAverage(weightSum, weightCount, 3));
+        row.setAvgLiveBornPerLitter(ProductionIndicatorCalculator.dailyAverage(
+            BigDecimal.valueOf(row.getLiveBornCount()), row.getFarrowSowCount(), 3));
+
+        var groups = productionIndicators.dailyGroups(tenantId, from.toLocalDate());
+        row.setProductionSowHeadDays(groups.productionSowHeadDays());
+        row.setFatteningHeadDays(groups.fatteningHeadDays());
+        row.setEndFatteningCount(groups.endFattening());
+        row.setEndPigletCount(groups.endPiglets());
+        row.setNewFatteningCount(groups.newFattening());
+        // 存栏结构与期末分群同一份快照、同一批个体（D-0235 / D-0236）。
+        stockStructure.rebuild(tenantId, from.toLocalDate(), groups);
+
+        row.setDeathCullCount(productionIndicators.countDeathCull(tenantId, from, to));
+        row.setPregnancyLossCount(productionIndicators.countPregnancyLoss(tenantId, from, to));
+        var feed = productionIndicators.feedTotals(tenantId, from, to);
+        row.setFeedWeightKg(scale3(mapBd(feed, "weightKg")));
+        row.setOrganicFeedWeightKg(scale3(mapBd(feed, "organicWeightKg")));
+        row.setNonKgFeedRecordCount(mapInt(feed, "nonKgCount"));
+    }
+
+    /** 母猪和公猪期末存栏读当日重放快照。 */
     private void fillEndStock(FarmIndicatorRecord r, String tenantId, LocalDate asOf) {
-        int prodSow = 0, reserveSow = 0, nonprodSow = 0, pregnantSow = 0, boar = 0, fattening = 0, piglet = 0;
+        int prodSow = 0, nonprodSow = 0, pregnantSow = 0, boar = 0, total = 0;
         // BRD-STAT-003：期末存栏只认当日快照，而快照是 upsertFarmIndicator 之前刚按业务时间重放出来的。
         // 这里**不再回落实时主表** —— 回落会把「今天的猪群」写进历史行，滚动重算时直接污染历史
         // （旧实现的 bug：任何没有快照的历史日期一重算，期末存栏就变成当天的值）。
@@ -1436,11 +1638,10 @@ public class DashboardServiceImpl implements IDashboardService {
             String type = Objects.toString(row.get("pigType"), "");
             String cs = Objects.toString(row.get("cs"), "");
             int cnt = mapInt(row, "cnt");
+            total += cnt;
             switch (type) {
                 case "sow" -> {
-                    if ("HB".equals(cs)) {
-                        reserveSow += cnt;
-                    } else if (!cs.isEmpty()) {
+                    if (!cs.isEmpty() && !"HB".equals(cs) && !"END".equals(cs)) {
                         // PZ/FM/DN/LC/KH/FQ 均算「生产母猪」（非后备非终止非空）
                         prodSow += cnt;
                         if ("KH".equals(cs) || "FQ".equals(cs) || "LC".equals(cs) || "DN".equals(cs)) {
@@ -1455,21 +1656,19 @@ public class DashboardServiceImpl implements IDashboardService {
                     }
                 }
                 case "boar" -> boar += cnt;
-                case "fattening" -> fattening += cnt;
-                case "piglet" -> piglet += cnt;
                 default -> {
                     // 未知 pig_type 不计入任何期末项
                 }
             }
         }
         r.setEndProductionSowCount(prodSow);
-        r.setEndReserveCount(reserveSow);
+        r.setEndReserveCount(productionIndicators.countIntroducedReserve(tenantId, asOf));
         r.setEndNonprodSowCount(nonprodSow);
         r.setPregnantSowCount(pregnantSow);
         r.setEndBoarCount(boar);
-        r.setEndFatteningCount(fattening);
-        r.setEndPigletCount(piglet);
-        // 230 日龄后备同口径：读当日快照（birth_date 随快照重放，日龄基准 = asOf）。
+        // 总存栏 = 当日收盘快照全部在场猪只；快照缺失（上线前）时为空，不写 0。
+        r.setTotalStockCount(statusRows.isEmpty() ? null : total);
+        // 既有配种率分母使用全部 HB 中满 230 日龄的母猪，独立于第 9 行。
         r.setEndReserve230Count(aggregateQueryMapper.countReserve230OnSnapshot(tenantId, asOf));
     }
 
@@ -1658,9 +1857,10 @@ public class DashboardServiceImpl implements IDashboardService {
         LocalDateTime dtFrom = from.atStartOfDay();
         LocalDateTime dtTo = to.atStartOfDay();
 
-        // row43①：基础指标「日表有单日数据就取日表 Σ」，避免与日表口径分叉、且天然按 T-1 收口
+        // row43①：引种、活产、死亡、淘汰有日表时取日表 Σ，且按 T-1 收口
         //   （日表无未来行）；日表整段无行（历史未落盘）才回落业务表兜底。
-        boolean useDaily = aggregateQueryMapper.countIndicatorDays(tenantId, from, to) > 0;
+        int daysElapsedInMonth = aggregateQueryMapper.countIndicatorDays(tenantId, from, to);
+        boolean useDaily = daysElapsedInMonth > 0;
 
         // ---- row13 高级指标（从已落盘 farm_indicator 日表 Σ 回读 + 部分实时算） ----
         Map<String, Object> sum = aggregateQueryMapper.sumIndicatorRange(tenantId, from, to);
@@ -1674,37 +1874,21 @@ public class DashboardServiceImpl implements IDashboardService {
             ? mapInt(sum, "sumIntroduceBoar")
             : aggregateQueryMapper.sumIntroducedBoarInRange(tenantId, from, to);
 
-        int bornCount;
-        int weanedCount;
-        int deathCount;
-        int cullingCount;
-        int marketingCount;
-        BigDecimal marketingWeight;
-        if (useDaily) {
-            // 活仔/断奶/死亡/淘汰/出栏 = Σ日表列（born_count 口径 = 活仔 live_born_count，沿用既有语义）
-            bornCount = mapInt(sum, "sumLiveBorn");
-            weanedCount = mapInt(sum, "sumWeanedPiglet");
-            deathCount = mapInt(sum, "sumDeathPig");
-            cullingCount = mapInt(sum, "sumCullingPig");
-            marketingCount = mapInt(sum, "sumMarketingCount");
-            marketingWeight = mapBd(sum, "sumMarketingWeight");
-        } else {
-            // 兜底：日表整段无行 → 回落业务表实时聚合（保持历史未落盘月不丢数）
-            bornCount = aggregateQueryMapper.sumLiveBornInRange(tenantId, from, to);
-            weanedCount = aggregateQueryMapper.sumWeanedInRange(tenantId, from, to);
-            deathCount = aggregateQueryMapper.countStatusEventInRange(tenantId, "DIE", dtFrom, dtTo);
-            cullingCount = aggregateQueryMapper.countStatusEventInRange(tenantId, "ELIMINATE", dtFrom, dtTo);
-            Map<String, Object> marketing = aggregateQueryMapper.aggregateMarketingInRange(tenantId, from, to);
-            marketingCount = marketing == null ? 0 : ((Number) marketing.getOrDefault("cnt", 0)).intValue();
-            marketingWeight = marketing == null
-                ? BigDecimal.ZERO
-                : Optional.ofNullable((BigDecimal) marketing.get("weight")).orElse(BigDecimal.ZERO);
-        }
+        int bornCount = useDaily ? mapInt(sum, "sumLiveBorn")
+            : aggregateQueryMapper.sumLiveBornInRange(tenantId, from, to);
+        int deathCount = useDaily ? mapInt(sum, "sumDeathPig")
+            : aggregateQueryMapper.countStatusEventInRange(tenantId, "DIE", dtFrom, dtTo);
+        int cullingCount = useDaily ? mapInt(sum, "sumCullingPig")
+            : aggregateQueryMapper.countStatusEventInRange(tenantId, "ELIMINATE", dtFrom, dtTo);
+        // 新口径直接覆盖完整统计期，避免 60 天窗口边缘的旧日/月行混入。
+        var marketing = productionIndicators.marketing(tenantId, dtFrom, dtTo, false);
+        LocalDateTime cutoff = today.atStartOfDay();
+        var weaning = productionIndicators.weaningForMonth(tenantId, dtFrom, dtTo, cutoff);
+        int lactationDaysByFarrow = productionIndicators.lactationDaysByFarrowMonth(tenantId, dtFrom, dtTo, cutoff);
+        int weanedCount = aggregateQueryMapper.sumWeanedInRange(tenantId, from, to);
         int sumFarrowSow = mapInt(sum, "sumFarrowSow");
-        int sumWeaningSow = mapInt(sum, "sumWeaningSow");
         int sumTotalBorn = mapInt(sum, "sumTotalBorn");
         int sumLiveBorn = mapInt(sum, "sumLiveBorn");
-        int sumWeanedPiglet = mapInt(sum, "sumWeanedPiglet");
         int sumAbnormal = mapInt(sum, "sumAbnormal");
         int sumEndProdSow = mapInt(sum, "sumEndProductionSow");
         int sumEndReserve230 = mapInt(sum, "sumEndReserve230");
@@ -1740,7 +1924,6 @@ public class DashboardServiceImpl implements IDashboardService {
         BigDecimal weanBreedInterval = wbCnt > 0 ? scale3(divide(new BigDecimal(wbDays), wbCnt)) : BigDecimal.ZERO;
         // 月均生产母猪存栏（row114 新列）= Σ日期末生产母猪头数 / 当月「已历天数」（= 当月已落盘日表天数，
         //   与年表 daysElapsed 同口径；非自然月天数——当月未走完时按已历天数，避免分母虚大拉低月均存栏）
-        int daysElapsedInMonth = aggregateQueryMapper.countIndicatorDays(tenantId, from, to);
         BigDecimal avgProdSowStock = scale3(divide(new BigDecimal(sumEndProdSow), daysElapsedInMonth));
         // 当月NPD天数（D-0129）= Σ日非生产母猪头数 + Σ日妊娠损失天数，去掉 230 后备。
         //   从两个原始字段分别汇总，妊娠损失只计一次；日 npd_days 已包含妊娠损失。
@@ -1752,24 +1935,44 @@ public class DashboardServiceImpl implements IDashboardService {
         // 窝均
         BigDecimal avgBornPerLitter = scale3(divide(new BigDecimal(sumTotalBorn), sumFarrowSow));
         BigDecimal avgLiveBornPerLitter = scale3(divide(new BigDecimal(sumLiveBorn), sumFarrowSow));
-        BigDecimal avgWeanedPerLitter = scale3(divide(new BigDecimal(sumWeanedPiglet), sumWeaningSow));
-        // 产房损失率% = Σ本窝哺乳期死淘数 / Σ本窝活仔数，只统计当月已断奶的窝（D-0065）。
-        //   分子取断奶登记填的 lactation_death_count，不用「活仔 − 断奶数」倒算：贴标率不足时断奶清单
-        //   铺行数 < 活仔数，差值会把「没贴标所以没进清单」的头误判成死亡。
-        //   分母只算已断奶的窝，不会把「已分娩未到断奶期」的窝误算成损失。
-        Map<String, Object> loss = aggregateQueryMapper.selectFarrowHouseLoss(tenantId, from, to);
-        BigDecimal farrowLossRate = farrowHouseLossRate(loss);
-
+        BigDecimal avgWeanedPerLitter = scale3(divide(BigDecimal.valueOf(weanedCount), weaning.count()));
         MonthlyProduction m = existingOrNew(selectMonth(tenantId, month), MonthlyProduction::new);
         m.setStatMonth(month.toString());
+        m.setBreedingSowCount(breedingSowCount);
+        m.setWeanBreedDaysSum(wbDays);
+        m.setWeanBreedValidCount(wbCnt);
+        m.setDailyFarrowSowCount(sumFarrowSow);
+        m.setDailyLiveBornCount(sumLiveBorn);
+        m.setIndicatorDayCount(daysElapsedInMonth);
+        m.setProductionSowStockSum(sumEndProdSow);
         m.setIntroduceCount(introduceCount);
         m.setIntroduceBoarCount(introduceBoarCount);
         m.setBornCount(bornCount);
         m.setWeanedCount(weanedCount);
         m.setDeathCount(deathCount);
         m.setCullingCount(cullingCount);
-        m.setMarketingCount(marketingCount);
-        m.setMarketingWeight(marketingWeight);
+        m.setMarketingCount(marketing.count());
+        m.setMarketingWeight(marketing.weight());
+        m.setAvgMarketingWeight(scale3(divide(marketing.weight(), marketing.count())));
+        var farrow = productionIndicators.farrowTotals(tenantId, dtFrom, dtTo);
+        m.setFarrowSowCount(mapInt(farrow, "farrowSows"));
+        m.setWeaningSowCount(weaning.count());
+        m.setNormalWeaningSowCount(weaning.normalCount());
+        m.setLactationDaysSum(weaning.lactationDays());
+        m.setLactationValidLitterCount(weaning.validLactationCount());
+        m.setAvgLactationDaysWeaned(scale3(divide(BigDecimal.valueOf(weaning.lactationDays()), weaning.validLactationCount())));
+        m.setLactationDaysSumByFarrow(lactationDaysByFarrow);
+        m.setAvgLactationDaysFarrowed(scale3(divide(BigDecimal.valueOf(lactationDaysByFarrow), m.getFarrowSowCount())));
+        m.setBirthLitterWeanedPigletCount(weaning.birthLitterPiglets());
+        m.setAvgBirthLitterWeanedPiglets(scale3(divide(BigDecimal.valueOf(weaning.birthLitterPiglets()), weaning.count())));
+        m.setReserveFirstBreedCount(productionIndicators.firstReserveBreeding(tenantId, dtFrom, dtTo));
+        m.setFirstParityFarrowSowCount(mapInt(farrow, "firstParity"));
+        var measures = productionIndicators.pigletMeasures(tenantId, dtFrom, dtTo);
+        int ageSum = mapInt(measures, "ageDaysSum");
+        int ageCount = mapInt(measures, "ageValidCount");
+        m.setWeanAgeDaysSum(ageSum);
+        m.setWeanAgeValidCount(ageCount);
+        m.setAvgWeanAgeDays(monthlyAverage(ageSum, ageCount, 1));
         m.setMateLitterCount(mateLitter);
         m.setCohortFarrowCount(cohortFarrow);
         m.setFarrowRate(farrowRate);
@@ -1783,7 +1986,7 @@ public class DashboardServiceImpl implements IDashboardService {
         m.setAvgBornPerLitter(avgBornPerLitter);
         m.setAvgLiveBornPerLitter(avgLiveBornPerLitter);
         m.setAvgWeanedPerLitter(avgWeanedPerLitter);
-        m.setFarrowLossRate(farrowLossRate);
+        populateMonthlyIndicators(tenantId, from, to, sum, m, marketing, weaning);
         if (m.getId() == null) {
             m.setDelFlag("0");
             m.setDelUnique(0L);
@@ -1791,6 +1994,150 @@ public class DashboardServiceImpl implements IDashboardService {
         } else {
             monthlyProductionMapper.updateById(m);
         }
+    }
+
+    private void populateMonthlyIndicators(String tenantId, LocalDate from, LocalDate to, Map<String, Object> daily,
+                                           MonthlyProduction month, ProductionIndicatorCalculator.Marketing marketing,
+                                           ProductionIndicatorCalculator.Weaning weaning) {
+        LocalDateTime start = from.atStartOfDay();
+        LocalDateTime end = to.atStartOfDay();
+
+        // 45–49 配种指标，按业务日选配种、按母猪去重。
+        int repeat = productionIndicators.repeatBreedingCount(tenantId, start, end);
+        month.setRepeatBreedingSowCount(repeat);
+        month.setRepeatBreedingRate(monthlyPercent(repeat, month.getBreedingSowCount()));
+        var first = productionIndicators.firstBreedingMeasures(tenantId, start, end);
+        month.setEntryFirstBreedDaysSum(mapInt(first, "entryDays"));
+        month.setEntryFirstBreedValidCount(mapInt(first, "entryCount"));
+        month.setAvgEntryFirstBreedDays(monthlyAverage(month.getEntryFirstBreedDaysSum(), month.getEntryFirstBreedValidCount(), 1));
+        month.setReserveFirstBreedAgeDaysSum(mapInt(first, "reserveAge"));
+        month.setReserveFirstBreedAgeValidCount(mapInt(first, "reserveAgeCount"));
+        month.setAvgReserveFirstBreedAgeDays(monthlyAverage(
+            month.getReserveFirstBreedAgeDaysSum(), month.getReserveFirstBreedAgeValidCount(), 1));
+
+        // 57–66、106–108 同一批分娩源。健仔率的分母只来自有健仔记录的分娩单。
+        var farrow = productionIndicators.farrowMeasures(tenantId, start, end, false);
+        int litters = month.getFarrowSowCount();
+        month.setFarrowParitySum(mapInt(farrow, "paritySum"));
+        month.setFarrowParityValidCount(mapInt(farrow, "parityCount"));
+        month.setAvgFarrowParity(monthlyAverage(month.getFarrowParitySum(), month.getFarrowParityValidCount(), 2));
+        month.setSmallLiveBornLitterCount(mapInt(farrow, "smallLitters"));
+        month.setSmallLiveBornLitterRate(monthlyPercent(month.getSmallLiveBornLitterCount(), litters));
+        month.setHealthyBornCount(nullableInt(farrow, "healthy"));
+        month.setHealthyBornRecordCount(mapInt(farrow, "healthyRecords"));
+        month.setHealthyBornTotalCount(mapInt(farrow, "healthyTotal"));
+        month.setAvgHealthyBornPerLitter(monthlyAverage(mapInt(farrow, "healthy"), litters, 3));
+        month.setHealthyBornRate(monthlyPercent(mapInt(farrow, "healthy"), month.getHealthyBornTotalCount()));
+        month.setDeadBornCount(mapInt(farrow, "deadBorn"));
+        month.setMummyBornCount(mapInt(farrow, "mummyBorn"));
+        month.setWeakBornCount(mapInt(farrow, "weakBorn"));
+        month.setFarrowBornCount(mapInt(farrow, "totalBorn"));
+        month.setDeadBornRate(monthlyPercent(month.getDeadBornCount(), month.getFarrowBornCount()));
+        month.setMummyBornRate(monthlyPercent(month.getMummyBornCount(), month.getFarrowBornCount()));
+        month.setWeakBornRate(monthlyPercent(month.getWeakBornCount(), month.getFarrowBornCount()));
+        month.setAvgDeadBornPerLitter(monthlyAverage(month.getDeadBornCount(), litters, 3));
+        month.setAvgMummyBornPerLitter(monthlyAverage(month.getMummyBornCount(), litters, 3));
+        month.setAvgWeakBornPerLitter(monthlyAverage(month.getWeakBornCount(), litters, 3));
+        month.setGestationDaysSum(mapInt(farrow, "gestationDays"));
+        month.setGestationValidCount(mapInt(farrow, "gestationCount"));
+        month.setAvgGestationDays(monthlyAverage(month.getGestationDaysSum(), month.getGestationValidCount(), 1));
+        month.setBirthWeightSum(mapBd(farrow, "birthWeight"));
+        month.setBirthWeightPigletCount(mapInt(farrow, "weighedPiglets"));
+        month.setAvgBirthWeight(ProductionIndicatorCalculator.dailyAverage(
+            month.getBirthWeightSum(), month.getBirthWeightPigletCount(), 3));
+
+        // 69/101 与第 70 行复用同一断奶批次头数，未称重头数仍在分母中。
+        BigDecimal weanedWeight = aggregateQueryMapper.sumWeanedWeightInRange(tenantId, from, to);
+        month.setWeanedWeightSum(weanedWeight == null ? BigDecimal.ZERO : weanedWeight);
+        month.setAvgWeanedWeight(ProductionIndicatorCalculator.dailyAverage(
+            month.getWeanedWeightSum(), month.getWeanedCount(), 3));
+
+        // 75/76 与第 73 行复用出栏时的育肥名单。
+        month.setMarketingAgeDaysSum(marketing.age().days());
+        month.setMarketingAgeValidCount(marketing.age().count());
+        month.setMarketingMissingBirthCount(marketing.age().missing());
+        month.setAvgMarketingAgeDays(monthlyAverage(marketing.age().days(), marketing.age().count(), 1));
+        month.setMarketingNetGainKg(marketing.netGain());
+        month.setMarketingGainDays(marketing.gainDays());
+        month.setAvgDailyGainGrams(ProductionIndicatorCalculator.dailyAverage(
+            marketing.netGain().movePointRight(3), marketing.gainDays(), 1));
+
+        // 72、77–82、98、110 按死淘发生时的猪型与状态归群。
+        var terminals = productionIndicators.monthlyTerminals(tenantId, start, end, weaning);
+        month.setFarrowLossCount(terminals.lossCount());
+        month.setFarrowLossLiveBornCount(terminals.lossLiveBorn());
+        month.setUnlinkedPigletDeathCullCount(terminals.unlinked());
+        month.setFarrowLossRate(monthlyPercent(terminals.lossCount(), terminals.lossLiveBorn()));
+        month.setPigletDeathCount(terminals.pigletDeaths());
+        month.setProductionSowCullCount(terminals.sowCulls());
+        month.setProductionSowDeathCount(terminals.sowDeaths());
+        month.setFatteningDeathCount(terminals.fatteningDeaths());
+        month.setFatteningCullCount(terminals.fatteningCulls());
+        Integer openingPiglets = farmIndicatorRecordMapper.selectEndPigletCount(tenantId, from.minusDays(1));
+        month.setOpeningPigletStock(openingPiglets);
+        month.setFarrowingHousePigletCount(mapInt(farrow, "liveBorn") + (openingPiglets == null ? 0 : openingPiglets));
+        month.setFarrowingHouseDeathRate(monthlyPercent(terminals.pigletDeaths(), month.getFarrowingHousePigletCount()));
+        month.setPigletDeathAgeDaysSum(terminals.deathAge().days());
+        month.setPigletDeathAgeValidCount(terminals.deathAge().count());
+        month.setPigletDeathMissingBirthCount(terminals.deathAge().missing());
+        month.setAvgPigletDeathAgeDays(monthlyAverage(terminals.deathAge().days(), terminals.deathAge().count(), 1));
+        month.setCulledSowParitySum(terminals.paritySum());
+        month.setCulledSowParityValidCount(terminals.parityCount());
+        month.setAvgCulledSowParity(monthlyAverage(terminals.paritySum(), terminals.parityCount(), 2));
+
+        // 78/79/81/82/97/109/111 用同一覆盖天数，将分母保留为存栏总头日和日报天数，计算时不先舍入。
+        int days = month.getIndicatorDayCount();
+        int sumSows = month.getProductionSowStockSum();
+        int sumFattening = mapInt(daily, "sumEndFattening");
+        month.setFatteningStockSum(sumFattening);
+        month.setAvgFatteningStock(monthlyAverage(sumFattening, days, 3));
+        month.setProductionSowCullRate(stockPercent(terminals.sowCulls(), sumSows, days));
+        month.setProductionSowDeathRate(stockPercent(terminals.sowDeaths(), sumSows, days));
+        month.setFatteningDeathRate(stockPercent(terminals.fatteningDeaths(), sumFattening, days));
+        month.setFatteningCullRate(stockPercent(terminals.fatteningCulls(), sumFattening, days));
+        month.setNewProductionSowCount(mapInt(daily, "sumNewProductionSow"));
+        month.setProductionSowReplacementRate(stockPercent(month.getNewProductionSowCount(), sumSows, days));
+        month.setPregnancyLossSowCount(productionIndicators.countPregnancyLoss(tenantId, start, end));
+        month.setPregnancyLossRate(stockPercent(month.getPregnancyLossSowCount(), sumSows, days));
+
+        // 83–87、91、93–96 计数和期末快照。
+        month.setFeedWeightKg(mapBd(daily, "sumFeedWeight"));
+        month.setOrganicFeedWeightKg(mapBd(daily, "sumOrganicFeedWeight"));
+        var medicine = productionIndicators.medicineTimes(tenantId, start, end, false);
+        month.setVaccinePigTimes(mapInt(medicine, "vaccine"));
+        month.setHealthPigTimes(mapInt(medicine, "health"));
+        month.setTreatmentPigTimes(mapInt(medicine, "treatment"));
+        month.setDeathCullCount(month.getDeathCount() + month.getCullingCount());
+        month.setReturnHeatCount(mapInt(daily, "sumReturnHeat"));
+        month.setEmptySowCount(mapInt(daily, "sumEmptySow"));
+        month.setAbortionCount(mapInt(daily, "sumAbortion"));
+        FarmIndicatorRecord lastDay = farmIndicatorRecordMapper.selectLastIndicatorDay(tenantId, from, to);
+        month.setEndProductionSowStock(lastDay == null ? null : lastDay.getEndProductionSowCount());
+        month.setEndProductionSowStockDate(lastDay == null ? null : lastDay.getStatDate());
+
+        // 103/104 同一个断奶转移窗口，日龄与重量的覆盖分别记录。
+        var transfers = productionIndicators.weaningTransferMeasures(tenantId, start, end);
+        month.setWeaningTransferAgeDaysSum(mapInt(transfers, "ageSum"));
+        month.setWeaningTransferAgeValidCount(mapInt(transfers, "ageCount"));
+        month.setAvgWeaningTransferAgeDays(monthlyAverage(
+            month.getWeaningTransferAgeDaysSum(), month.getWeaningTransferAgeValidCount(), 1));
+        month.setWeaningTransferWeightSum(mapBd(transfers, "weightSum"));
+        month.setWeaningTransferWeightValidCount(mapInt(transfers, "weightCount"));
+        month.setAvgWeaningTransferWeight(ProductionIndicatorCalculator.dailyAverage(
+            month.getWeaningTransferWeightSum(), month.getWeaningTransferWeightValidCount(), 3));
+    }
+
+    private static BigDecimal monthlyAverage(int sum, int count, int scale) {
+        return ProductionIndicatorCalculator.dailyAverage(BigDecimal.valueOf(sum), count, scale);
+    }
+
+    private static BigDecimal monthlyPercent(int count, int population) {
+        return stockPercent(count, population, 1);
+    }
+
+    private static BigDecimal stockPercent(int count, int stockSum, int days) {
+        return ProductionIndicatorCalculator.dailyAverage(
+            BigDecimal.valueOf(count).multiply(BigDecimal.valueOf(days)).movePointRight(2), stockSum, 2);
     }
 
     private void upsertAnnualIndicator(String tenantId, short year) {
@@ -1805,10 +2152,7 @@ public class DashboardServiceImpl implements IDashboardService {
         LocalDateTime dtFrom = from.atStartOfDay();
         LocalDateTime dtTo = to.atStartOfDay();
 
-        // row44①（邓博 test 流程性问题 row44 明确要求）：基础指标**取月表 Σ，不直接扫业务表**。
-        //   月表各行已按日表 Σ 落盘（当月行为 T-1 口径，caller 先跑 upsertMonthlyProduction 刷新当月行），
-        //   Σ 月即得 T-1 年度总量，年↔月逐层可对账（年 = 其各月之和）。仅汇总有月行的月份；
-        //   无月行的月份（如日/月统计上线前）不计入——年表口径 = 月表已跟踪运营月之和。
+        // 原有基础指标取月表 Σ；112–130 的年度指标按实际日报覆盖的业务日归期。
         String fromMonth = String.format("%04d-01", year);
         // 月行汇总右闭界 = min(当年 12 月, T-1 所在月)：历史年恒取全年 12 个月，当年只到昨天所在月。
         YearMonth endMonth = YearMonth.of(year, 12);
@@ -1821,18 +2165,9 @@ public class DashboardServiceImpl implements IDashboardService {
         int introduceCount = mapInt(mSum, "introduceCount");
         int introduceBoarCount = mapInt(mSum, "introduceBoarCount");
         int bornCount = mapInt(mSum, "bornCount");
-        int weanedCount = mapInt(mSum, "weanedCount");
         int deathCount = mapInt(mSum, "deathCount");
         int cullingCount = mapInt(mSum, "cullingCount");
-        int marketingCount = mapInt(mSum, "marketingCount");
-        BigDecimal marketingWeight = mapBd(mSum, "marketingWeight");
-
-        // 死亡率 = DEATH / (DEATH + alive sows)（4 位小数）
-        int aliveSows = aggregateQueryMapper.countAliveSows(tenantId);
-        int denom = deathCount + aliveSows;
-        BigDecimal mortalityRate = denom == 0
-            ? BigDecimal.ZERO
-            : new BigDecimal(deathCount).divide(new BigDecimal(denom), 4, RoundingMode.HALF_UP);
+        var marketing = productionIndicators.marketing(tenantId, dtFrom, dtTo, true);
 
         // ---- row14 高级指标（从当年已落盘 farm_indicator 日表 Σ 回读 + 部分实时算） ----
         Map<String, Object> sum = aggregateQueryMapper.sumIndicatorRange(tenantId, from, to);
@@ -1842,13 +2177,11 @@ public class DashboardServiceImpl implements IDashboardService {
         int sumWeaningSow = mapInt(sum, "sumWeaningSow");
         int sumWeanedPiglet = mapInt(sum, "sumWeanedPiglet");
         int sumDeathFattening = mapInt(sum, "sumDeathFattening"); // T7 肥猪死亡数
-        int sumMarketingCount = mapInt(sum, "sumMarketingCount");
-        BigDecimal sumMarketingWeight = mapBd(sum, "sumMarketingWeight");
         int sumEndProdSow = mapInt(sum, "sumEndProductionSow");
         int sumEndNonprodSow = mapInt(sum, "sumEndNonprodSow");
 
-        // 已历天数 = 当年日表已落盘行数（年初到 T-1）；为 0 时分母兜底为 1 避免除 0
-        int daysElapsed = aggregateQueryMapper.countIndicatorDays(tenantId, from, to);
+        Map<String, Object> psyBase = aggregateQueryMapper.selectSowDaysInRange(tenantId, from, to);
+        int daysElapsed = mapInt(psyBase, "dayRows");
         // 年均生产母猪存栏（row115 口径重构）= Σ日期末生产母猪头数 / 已历天数（去掉 230 后备，仅纯生产母猪）
         BigDecimal avgProdSowStock = scale3(divide(new BigDecimal(sumEndProdSow), daysElapsed));
 
@@ -1873,7 +2206,7 @@ public class DashboardServiceImpl implements IDashboardService {
         //   不是 row227 那个 farrow_gestation_days（那列在分娩当天把整个孕期一次性计入，是另一个量）。
         // 分子分母同取一批日表行（selectSowDaysInRange 一次查回），区间 = 当年日表实际覆盖段：
         //   日表 2026-07-17 才起，拿全年当分母而分子只有覆盖段的话，份额会被稀释。
-        //   起始日与天数落 psy_stat_from / psy_stat_days，mp 卡片据此标注区间。
+        //   起止日和日报天数随年表落盘并由接口返回。
         // 分子扣除妊娠损失天数（甲方 V6 行233 第 2 点，D-0100 覆盖 D-0086）：怀了一段最后返情/空怀/
         //   流产/死淘的，那几天不该算进「有效妊娠」。被减数 Σ日在怀头数与减数按同一批日表行取，
         //   同一头母猪的那几天在两边一一对应，不会重复扣。
@@ -1882,13 +2215,9 @@ public class DashboardServiceImpl implements IDashboardService {
         //   ② 跨年错配 —— 去年 12 月配的、今年 1 月返情，整段 duration_days 落在今年扣，
         //      而它的大部分天数计在去年的被减数里。这是甲方式子自带的边界，不是实现问题。
         //   负分子会让 PSY 变成负数，宁可钳零。
-        Map<String, Object> psyBase = aggregateQueryMapper.selectSowDaysInRange(tenantId, from, to);
         int sumPregLoss = mapInt(sum, "sumPregLossDays");
         int psyPregDays = Math.max(0, mapInt(psyBase, "pregDays") - sumPregLoss);
         int psySowDays = mapInt(psyBase, "sowDays");
-        int psyStatDays = mapInt(psyBase, "dayRows");
-        LocalDate psyFirstDay = mapDate(psyBase, "firstDay");
-        LocalDate psyFrom = psyFirstDay != null ? psyFirstDay : from;
         BigDecimal psy = psySowDays <= 0
             ? BigDecimal.ZERO
             : scale3(new BigDecimal(psyPregDays)
@@ -1960,8 +2289,8 @@ public class DashboardServiceImpl implements IDashboardService {
                 tenantId, year, mateLitterCount, cohortMatured, cohortMatured - mateLitterCount,
                 cohortMatured > mateLitterCount ? "月表少" : "月表多");
         }
-        // 平均出栏重 = Σ日出栏总重 / Σ日出栏头数
-        BigDecimal avgMarketingWeight = scale3(divide(sumMarketingWeight, sumMarketingCount));
+        // 年出栏三项由同一批有效育肥出栏单计算。
+        BigDecimal avgMarketingWeight = scale3(divide(marketing.weight(), marketing.count()));
         // 产房损失率% = Σ本窝哺乳期死淘数 / Σ本窝活仔数，只统计已断奶的窝（D-0065，同月表口径）
         BigDecimal farrowLossRate = farrowHouseLossRate(
             aggregateQueryMapper.selectFarrowHouseLoss(tenantId, from, to));
@@ -1971,13 +2300,12 @@ public class DashboardServiceImpl implements IDashboardService {
         a.setIntroduceCount(introduceCount);
         a.setIntroduceBoarCount(introduceBoarCount);
         a.setBornCount(bornCount);
-        a.setWeanedCount(weanedCount);
+        a.setWeanedCount(sumWeanedPiglet);
         a.setDeathCount(deathCount);
         a.setCullingCount(cullingCount);
-        a.setMarketingCount(marketingCount);
-        a.setMarketingWeight(marketingWeight);
+        a.setMarketingCount(marketing.count());
+        a.setMarketingWeight(marketing.weight());
         a.setPsy(psy);
-        a.setMortalityRate(mortalityRate);
         a.setAvgProdSowStock(avgProdSowStock);
         a.setBreedingCount(breedingCount);
         a.setTotalBornCount(sumTotalBorn);
@@ -1995,11 +2323,34 @@ public class DashboardServiceImpl implements IDashboardService {
         a.setYearBatchFarrowCount(cohortFarrow);
         a.setCohortMaturedCount(cohortMatured);
         a.setYearFarrowRate(yearFarrowRate);
-        a.setPsyStatFrom(psyFrom);
-        a.setPsyStatDays(psyStatDays);
+        a.setPsyStatFrom(mapDate(psyBase, "firstDay"));
+        a.setPsyStatTo(mapDate(psyBase, "lastDay"));
+        a.setPsyStatDays(daysElapsed);
         a.setAvgMarketingWeight(avgMarketingWeight);
         a.setFarrowLossRate(farrowLossRate);
         a.setTotalFatteningDeath(sumDeathFattening);
+
+        var terminals = productionIndicators.annualTerminals(tenantId, dtFrom, dtTo);
+        int sumEndFattening = mapInt(sum, "sumEndFattening");
+        a.setAvgFatteningStock(monthlyAverage(sumEndFattening, daysElapsed, 3));
+        // 117–120：用存栏头日和覆盖天数计算，避免用已经舍入的平均存栏再次舍入。
+        a.setProductionSowCullRate(stockPercent(terminals.sowCulls(), sumEndProdSow, daysElapsed));
+        a.setMortalityRate(stockPercent(terminals.sowDeaths(), sumEndProdSow, daysElapsed));
+        a.setFatteningCullRate(stockPercent(terminals.fatteningCulls(), sumEndFattening, daysElapsed));
+        a.setFatteningDeathRate(stockPercent(terminals.fatteningDeaths(), sumEndFattening, daysElapsed));
+
+        a.setFarrowingsPerSow(ProductionIndicatorCalculator.dailyAverage(
+            BigDecimal.valueOf(sumFarrowSow).multiply(BigDecimal.valueOf(daysElapsed)), sumEndProdSow, 2));
+        a.setFeedWeightKg(mapBd(sum, "sumFeedWeight"));
+        a.setOrganicFeedWeightKg(mapBd(sum, "sumOrganicFeedWeight"));
+        var medicine = productionIndicators.medicineTimes(tenantId, dtFrom, dtTo, true);
+        a.setVaccinePigTimes(mapInt(medicine, "vaccine"));
+        a.setHealthPigTimes(mapInt(medicine, "health"));
+        a.setTreatmentPigTimes(mapInt(medicine, "treatment"));
+        a.setAvgMarketingAgeDays(monthlyAverage(marketing.age().days(), marketing.age().count(), 1));
+        a.setMarketingMissingBirthCount(marketing.age().missing());
+        var farrow = productionIndicators.farrowMeasures(tenantId, dtFrom, dtTo, true);
+        a.setAvgGestationDays(monthlyAverage(mapInt(farrow, "gestationDays"), mapInt(farrow, "gestationCount"), 1));
         if (a.getId() == null) {
             a.setDelFlag("0");
             a.setDelUnique(0L);

@@ -136,6 +136,9 @@ public interface InoutStatMapper {
      * <p>参数名固定 {@code tenantId / query / outExcluded}。日期区间的半开右端理由同
      * {@link #IN_WHERE}。</p>
      *
+     * <p>「出库门店」筛选判的是联出来的 {@code s.id}（{@link #OUT_FROM} 里门店列取名的同一张表、
+     * 同一条关联），不是另起一套门店口径：筛中某店时，结果每一行的门店列必然是它。</p>
+     *
      * <p>门店白条先写 cut_out 转到月台，再写 ship_out 实际发货；同一片不能在本页计两次。
      * 只排除能由同租户、同产品、同白条号的门店产出确定为内部转移的 cut_out，
      * 不推断缺少关联的历史流水，不排除仓库直接取货或礼盒领用。产出仅用于辨认历史身份，
@@ -182,6 +185,9 @@ public interface InoutStatMapper {
         <if test="query.stockOutDests != null and query.stockOutDests.size() > 0">
           AND f.stock_out_dest IN
               <foreach collection="query.stockOutDests" item="sd" open="(" separator="," close=")">#{sd}</foreach>
+        </if>
+        <if test="query.outStoreId != null">
+          AND s.id = #{query.outStoreId}
         </if>
         """;
 

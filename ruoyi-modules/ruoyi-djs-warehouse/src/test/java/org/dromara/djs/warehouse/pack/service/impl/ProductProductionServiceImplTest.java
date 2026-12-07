@@ -1568,6 +1568,36 @@ class ProductProductionServiceImplTest {
         assertThat(captor.getValue().getTargetSql()).doesNotContain("is_delivery_check");
     }
 
+    @Test
+    @DisplayName("V7-R99/D-0230: 需求门店随主列表、导出、产品明细下钻一起下传")
+    void demandStoreFilterReachesGroupListExportAndItems() {
+        var group = new org.dromara.djs.warehouse.pack.domain.vo.ProductProductionGroupVo();
+        group.setProductId(771L);
+        when(productionMapper.selectProductionGroupList(any(), any(), any(), any(), any(), any(), any(), any(), eq(11L)))
+            .thenReturn(List.of(group));
+        when(productionMapper.selectVoPage(any(), any()))
+            .thenReturn(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>());
+        var query = new org.dromara.djs.warehouse.pack.domain.query.ProductProductionQuery();
+        query.setStoreId(11L);
+
+        // 主列表分页与导出（controller 走 queryGroupList）拿到的是同一份门店过滤结果
+        var page = service.queryGroupPageList(query, new org.dromara.common.mybatis.core.page.PageQuery(10, 1));
+        assertThat(page.getRows()).containsExactly(group);
+        assertThat(service.queryGroupList(query)).containsExactly(group);
+        verify(productionMapper, times(2))
+            .selectProductionGroupList(any(), any(), any(), any(), any(), any(), any(), any(), eq(11L));
+
+        // 「查看」下钻同一批次时只列这家店的件
+        query.setProductId(771L);
+        query.setProduceDate(new java.util.Date());
+        service.queryItemPageList(query, new org.dromara.common.mybatis.core.page.PageQuery(10, 1));
+        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ProductProduction>> captor =
+            ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class);
+        verify(productionMapper).selectVoPage(any(), captor.capture());
+        assertThat(captor.getValue().getTargetSql()).contains("store_id = ?");
+        assertThat(captor.getValue().getParamNameValuePairs()).containsValue(11L);
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void whiteBarOutLocksPigThenRereadsSourceBeforeAnyBusinessWrites(boolean warehouse) {

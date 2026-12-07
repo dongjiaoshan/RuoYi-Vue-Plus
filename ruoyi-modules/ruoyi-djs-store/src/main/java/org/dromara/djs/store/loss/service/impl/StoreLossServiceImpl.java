@@ -9,6 +9,8 @@ import org.dromara.common.core.utils.StringUtils;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.common.tenant.helper.TenantHelper;
+import org.dromara.djs.common.job.DjsJobRunner;
+import org.dromara.djs.common.store.context.StoreContext;
 import org.dromara.djs.store.ledger.domain.StoreDailyLedger;
 import org.dromara.djs.store.ledger.mapper.StoreDailyLedgerMapper;
 import org.dromara.djs.store.loss.domain.StoreLossRecord;
@@ -17,17 +19,26 @@ import org.dromara.djs.store.loss.domain.vo.StoreLossRecordVo;
 import org.dromara.djs.store.loss.domain.vo.WhiteBarSplitLossVo;
 import org.dromara.djs.store.loss.mapper.StoreLossRecordMapper;
 import org.dromara.djs.store.loss.service.IStoreLossService;
-import org.dromara.djs.warehouse.pack.service.IProductProductionService;
+import org.dromara.djs.store.stat.domain.StoreOrderCandidate;
+import org.dromara.djs.store.stat.domain.StoreProductionIndicatorDaily;
+import org.dromara.djs.store.stat.domain.StoreProductionIndicatorVo;
+import org.dromara.djs.store.stat.mapper.StoreProductionIndicatorMapper;
+import org.dromara.djs.store.stat.mapper.StoreProductionIndicatorMapper.DamageTotals;
+import org.dromara.djs.store.stat.mapper.StoreProductionIndicatorMapper.ReturnTotals;
+import org.dromara.djs.store.stat.mapper.StoreProductionIndicatorMapper.StoreQuantity;
+import org.dromara.djs.store.stat.mapper.StoreProductionIndicatorMapper.VegetableReceiptTotals;
+import org.dromara.djs.warehouse.demand.core.enums.DemandStatus;
 import org.dromara.djs.warehouse.product.domain.ProductInfo;
 import org.dromara.djs.warehouse.product.mapper.ProductInfoMapper;
-import org.dromara.djs.warehouse.shipment.domain.Shipment;
-import org.dromara.djs.warehouse.shipment.mapper.ShipmentMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,9 +48,9 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
- * 门店损耗记录聚合 Service 实现（DENGBO-R15）。
+ * 门店损耗和生产指标的逐日聚合（DENGBO-R15、STR-STAT-V11）。
  *
- * <p>每天凌晨定时任务把 T-1（昨日，已完结）两类损耗落盘到 {@code t_store_loss_record}
+ * <p>定时任务回刷最近 31 个已完结日，两类损耗落盘到 {@code t_store_loss_record}
  * （幂等：先物理删该日旧行再重插；admin 手动重跑传显式日期）：</p>
  * <ol>
  *   <li><b>门店日损耗</b>（{@code store_daily_loss}）：读 {@code t_store_daily_ledger} 当日各行 {@code loss_qty}
@@ -47,7 +58,7 @@ import java.util.stream.Collectors;
  *       <b>原样搬负值</b>（盘盈也搬，不钳 0）。</li>
  *   <li><b>白条分割损耗</b>（{@code white_bar_split_loss}）：按门店汇总一行（{@code product_id}=哨兵 0），
  *       {@code loss_qty} = max(0, 白条到店重 − 白条分割产品总重)；当天无白条到店（到店重=0）则不记录。
- *       另存 {@code white_bar_arrive_weight}（当日该店 {@code white_bar} 发货 {@code ship_quantity} 之和）
+ *       另存 {@code white_bar_arrive_weight}（按 D-0210 / D-0214 归日的白条重量）
  *       与 {@code white_bar_split_weight}（白条在门店分割下来的产品总重 = max(0, 当日该店盘点台账中
  *       {@code djs_white_bar_return_product} 字典各白条部位的 {@code inbound_qty} 入库量之和
  *       − 材料外售同原材料成品当日到店重)）。</li>
@@ -92,26 +103,116 @@ public class StoreLossServiceImpl implements IStoreLossService {
 
     private final StoreLossRecordMapper baseMapper;
     private final StoreDailyLedgerMapper storeDailyLedgerMapper;
-    private final ShipmentMapper shipmentMapper;
+    private final StoreProductionIndicatorMapper indicatorMapper;
     private final ProductInfoMapper productInfoMapper;
-    private final IProductProductionService productProductionService;
     private final DictService dictService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void aggregate(LocalDate targetDate) {
-        // 默认 T-1：定时任务凌晨 1:30 触发，聚合的是已完结的昨日（当日凌晨两数据源必然为空）。
-        // admin 手动重跑走 DjsJobRegistry 传显式日期，不受此默认影响。
         LocalDate date = targetDate == null ? LocalDate.now(ZONE_SHANGHAI).minusDays(1) : targetDate;
+        StoreContext.ignore(() -> rebuildDay(date));
+    }
 
-        // 幂等：先物理删该日旧行再重插。唯一键 (tenant_id, store_id, product_id, loss_date, loss_type)
-        // 不含 del_flag，走 @TableLogic 软删会残留旧行占键、重跑重插 Duplicate entry，故物理删该日彻底清空。
-        String tenantId = TenantHelper.getTenantId();
+    private void rebuildDay(LocalDate date) {
+        String tenantId = currentTenant();
+        Set<Long> stores = new TreeSet<>();
+        indicatorMapper.lockStores(tenantId).stream()
+            .filter(store -> "0".equals(store.delFlag()))
+            .forEach(store -> stores.add(store.id()));
+
+        List<StoreDailyLedger> ledgers = storeDailyLedgerMapper.selectList(
+            new LambdaQueryWrapper<StoreDailyLedger>().eq(StoreDailyLedger::getLedgerDate, date));
+        Map<Long, BigDecimal> arrivals = quantities(indicatorMapper.selectWhiteBarReceipts(tenantId, date, null));
+        Map<Long, VegetableReceiptTotals> vegetableReceipts = indicatorMapper.selectVegetableReceipts(tenantId, date)
+            .stream().collect(Collectors.toMap(VegetableReceiptTotals::storeId, row -> row));
+        Map<Long, ReturnTotals> returns = indicatorMapper.selectReturns(tenantId, date).stream()
+            .collect(Collectors.toMap(ReturnTotals::storeId, row -> row));
+        Map<Long, BigDecimal> porkFinishes = quantities(indicatorMapper.selectPorkFinishReceipts(tenantId, date));
+        Map<Long, DamageTotals> damages = indicatorMapper.selectDamageTotals(tenantId, date).stream()
+            .collect(Collectors.toMap(DamageTotals::storeId, row -> row));
+        Set<Long> cutProductIds = resolveWhiteBarReturnProductIds(tenantId);
+        Map<Long, BigDecimal> materialSold = arrivals.isEmpty() ? Map.of()
+            : materialSoldReceipts(date, null, cutProductIds);
+
+        Map<Long, LocalDateTime> firstOrders = new HashMap<>();
+        Set<Long> ordersPlaced = new HashSet<>();
+        for (StoreOrderCandidate order : indicatorMapper.selectOrderCandidates(tenantId, date)) {
+            LocalDateTime submitted = order.firstSubmittedAt();
+            if (submitted == null) {
+                continue;
+            }
+            // 需求日只判未取消的单，年指标仍按实际首次下单日起算。
+            if (date.equals(order.demandDate()) && !DemandStatus.CANCELLED.name().equals(order.demandStatus())) {
+                firstOrders.merge(order.storeId(), submitted, (a, b) -> a.isBefore(b) ? a : b);
+            }
+            if (date.equals(submitted.toLocalDate())) {
+                ordersPlaced.add(order.storeId());
+            }
+        }
+
+        stores.addAll(arrivals.keySet());
+        stores.addAll(vegetableReceipts.keySet());
+        stores.addAll(returns.keySet());
+        stores.addAll(porkFinishes.keySet());
+        stores.addAll(damages.keySet());
+        stores.addAll(firstOrders.keySet());
+        stores.addAll(ordersPlaced);
+        for (StoreDailyLedger ledger : ledgers) {
+            if (ledger.getStoreId() != null && cutProductIds.contains(ledger.getProductId())) {
+                stores.add(ledger.getStoreId());
+            }
+        }
+
+        // 同一事务清理陈旧标记和归属日，逐店日快照与两类损耗同时提交。
+        indicatorMapper.deleteDay(tenantId, date);
         baseMapper.physicalDeleteByDate(tenantId, date);
+        int dailyRows = aggregateStoreDailyLoss(date, ledgers);
+        LocalDateTime deadline = date.minusDays(1).atTime(16, 0);
+        for (Long storeId : stores) {
+            BigDecimal arrive = nz(arrivals.get(storeId));
+            BigDecimal split = arrive.signum() > 0
+                ? sumWhiteBarSplitWeight(storeId, date, cutProductIds, nz(materialSold.get(storeId))) : BigDecimal.ZERO;
+            BigDecimal loss = splitLoss(arrive, split);
+            LocalDateTime orderTime = firstOrders.get(storeId);
+            StoreProductionIndicatorDaily row = new StoreProductionIndicatorDaily();
+            row.setStoreId(storeId);
+            row.setStatDate(date);
+            row.setOrderTimely(orderTime == null ? null : !orderTime.isAfter(deadline));
+            row.setOrderPlaced(ordersPlaced.contains(storeId));
+            row.setPorkReceivedWeightKg(arrive.add(nz(porkFinishes.get(storeId))));
+            row.setWhiteBarReceivedWeight(arrive);
+            row.setSplitProductWeight(split);
+            row.setSplitLossWeight(loss);
+            row.setSplitYieldRate(StoreProductionIndicatorVo.splitRate(split, arrive));
+            row.setSplitLossRate(StoreProductionIndicatorVo.splitRate(loss, arrive));
+            setVegetableAndReturnTotals(row, vegetableReceipts.get(storeId), damages.get(storeId), returns.get(storeId));
+            indicatorMapper.insert(row);
+            if (arrive.signum() > 0) {
+                writeWhiteBarSplitLoss(date, storeId, arrive, split, loss);
+            }
+        }
+        log.info("[STORE-LOSS] aggregate date={} 门店日损耗={}行 指标={}店", date, dailyRows, stores.size());
+    }
 
-        int dailyRows = aggregateStoreDailyLoss(date);
-        int whiteBarRows = aggregateWhiteBarSplitLoss(date);
-        log.info("[STORE-LOSS] aggregate date={} 门店日损耗={}行 白条分割损耗={}行", date, dailyRows, whiteBarRows);
+    private static void setVegetableAndReturnTotals(StoreProductionIndicatorDaily row, VegetableReceiptTotals vegetables,
+                                                     DamageTotals damage, ReturnTotals returns) {
+        row.setVegReceivedPortionCount(vegetables == null ? BigDecimal.ZERO : nz(vegetables.portions()));
+        row.setVegReceiveKgWeight(vegetables == null ? BigDecimal.ZERO : nz(vegetables.kgWeight()));
+        row.setVegDamagePortionCount(damage == null ? BigDecimal.ZERO : damage.registeredPortions());
+        row.setVegDamageReceivedPortionCount(damage == null ? BigDecimal.ZERO : damage.receivedPortions());
+        row.setPorkReturnWeightKg(returns == null ? BigDecimal.ZERO : nz(returns.porkWeight()));
+        row.setVegReturnPortionCount(returns == null ? BigDecimal.ZERO : nz(returns.vegPortions()));
+        row.setVegReturnKgWeight(returns == null ? BigDecimal.ZERO : nz(returns.vegKgWeight()));
+    }
+
+    private static Map<Long, BigDecimal> quantities(List<StoreQuantity> rows) {
+        return rows.stream().collect(Collectors.toMap(StoreQuantity::storeId, row -> nz(row.quantity())));
+    }
+
+    private static String currentTenant() {
+        String tenantId = TenantHelper.getTenantId();
+        return tenantId == null ? DjsJobRunner.DEFAULT_TENANT : tenantId;
     }
 
     @Override
@@ -176,19 +277,19 @@ public class StoreLossServiceImpl implements IStoreLossService {
             return vo;
         }
         LocalDate d = date == null ? LocalDate.now(ZONE_SHANGHAI) : date;
-        // 到店重：当日该店 white_bar 发货 ship_quantity 之和。
-        BigDecimal arrive = nz(sumWhiteBarArriveWeightByStore(d).get(storeId));
+        BigDecimal arrive = nz(quantities(indicatorMapper.selectWhiteBarReceipts(currentTenant(), d, storeId))
+            .get(storeId));
         vo.setArriveWeight(arrive);
         if (arrive.signum() <= 0) {
             return vo;   // 无白条到店：分割/损耗均 0，前端据 arriveWeight=0 隐藏
         }
         // 白条分割产品总重 = 白条在门店分割下来的产品总重（各白条部位入库量之和 − 材料外售同原材料成品到店重）。
-        Set<Long> cutProductIds = resolveWhiteBarReturnProductIds();
-        BigDecimal splitTotal = sumWhiteBarSplitWeight(storeId, d, cutProductIds);
+        Set<Long> cutProductIds = resolveWhiteBarReturnProductIds(currentTenant());
+        BigDecimal materialSold = nz(materialSoldReceipts(d, storeId, cutProductIds).get(storeId));
+        BigDecimal splitTotal = sumWhiteBarSplitWeight(storeId, d, cutProductIds, materialSold);
         vo.setSplitTotalWeight(splitTotal);
         // 白条分割损耗 = max(0, 白条到店重 − 白条分割产品总重)。
-        BigDecimal loss = arrive.subtract(splitTotal);
-        vo.setSplitLoss(loss.signum() < 0 ? BigDecimal.ZERO : loss);
+        vo.setSplitLoss(splitLoss(arrive, splitTotal));
         return vo;
     }
 
@@ -246,10 +347,7 @@ public class StoreLossServiceImpl implements IStoreLossService {
      *
      * @return 落盘行数
      */
-    private int aggregateStoreDailyLoss(LocalDate date) {
-        List<StoreDailyLedger> ledgers = storeDailyLedgerMapper.selectList(
-            new LambdaQueryWrapper<StoreDailyLedger>()
-                .eq(StoreDailyLedger::getLedgerDate, date));
+    private int aggregateStoreDailyLoss(LocalDate date, List<StoreDailyLedger> ledgers) {
         if (ledgers.isEmpty()) {
             return 0;
         }
@@ -274,112 +372,40 @@ public class StoreLossServiceImpl implements IStoreLossService {
         return rows;
     }
 
-    /**
-     * 白条分割损耗：按门店汇总一行。门店集 = 当日有白条发货（到店）的门店；
-     * {@code 白条分割产品总重 = max(0, 当日该店盘点各白条部位入库量之和 − 材料外售同原材料成品当日到店重)}
-     * （白条在门店分割下来的产品总重，与实时口径 {@link #getWhiteBarSplitLoss} 同源）；
-     * {@code loss = max(0, 到店重 − 白条分割产品总重)}；到店重=0 的门店不记录。
-     *
-     * @return 落盘行数
-     */
-    private int aggregateWhiteBarSplitLoss(LocalDate date) {
-        // 当日各店白条到店重量（white_bar 发货 ship_quantity 之和），门店集由此派生。
-        Map<Long, BigDecimal> arriveByStore = sumWhiteBarArriveWeightByStore(date);
-        if (arriveByStore.isEmpty()) {
-            return 0;
-        }
-        // 白条部位产品集（白条退回字典 product_id 雪花）= 白条在门店分割下来的部位品；空则分割产品总重记 0。
-        Set<Long> cutProductIds = resolveWhiteBarReturnProductIds();
+    private void writeWhiteBarSplitLoss(LocalDate date, Long storeId, BigDecimal arrive,
+                                        BigDecimal split, BigDecimal loss) {
+        StoreLossRecord record = new StoreLossRecord();
+        record.setStoreId(storeId);
+        record.setProductId(SENTINEL_PRODUCT_ID);
+        record.setProductUnit(UNIT_KG);
+        record.setLossQty(loss);
+        record.setLossDate(date);
+        record.setLossType(LOSS_TYPE_WHITE_BAR_SPLIT);
+        record.setWhiteBarArriveWeight(arrive);
+        record.setWhiteBarSplitWeight(split);
+        baseMapper.insert(record);
+    }
 
-        int rows = 0;
-        for (Map.Entry<Long, BigDecimal> e : arriveByStore.entrySet()) {
-            Long storeId = e.getKey();
-            BigDecimal arrive = nz(e.getValue());
-            if (arrive.signum() <= 0) {
-                continue;   // 到店重 ≤ 0 视为无白条到店，不记录
-            }
-            // 白条分割产品总重 = 各白条部位入库量之和 − 材料外售同原材料成品到店重；损耗 = max(0, 到店 − 分割产品总重)。
-            BigDecimal splitTotal = sumWhiteBarSplitWeight(storeId, date, cutProductIds);
-            BigDecimal loss = arrive.subtract(splitTotal);
-            if (loss.signum() < 0) {
-                loss = BigDecimal.ZERO;   // 钳 0
-            }
-            StoreLossRecord record = new StoreLossRecord();
-            record.setStoreId(storeId);
-            record.setProductId(SENTINEL_PRODUCT_ID);
-            record.setProductUnit(UNIT_KG);   // 哨兵行无真实产品可回填，单位固定 kg（重量口径）
-            record.setLossQty(loss);
-            record.setLossDate(date);
-            record.setLossType(LOSS_TYPE_WHITE_BAR_SPLIT);
-            record.setWhiteBarArriveWeight(arrive);
-            record.setWhiteBarSplitWeight(splitTotal);
-            baseMapper.insert(record);
-            rows++;
-        }
-        return rows;
+    private static BigDecimal splitLoss(BigDecimal arrive, BigDecimal splitWeight) {
+        return arrive.subtract(splitWeight).max(BigDecimal.ZERO);
     }
 
     /**
-     * 当日各门店白条到店重量：{@code t_warehouse_shipment} shipDate=date + productType=white_bar，
-     * 按 storeId 聚合 {@code ship_quantity}（storeId 为空的发货跳过，无门店归属）。
-     */
-    private Map<Long, BigDecimal> sumWhiteBarArriveWeightByStore(LocalDate date) {
-        List<Shipment> shipments = shipmentMapper.selectList(
-            new LambdaQueryWrapper<Shipment>()
-                .eq(Shipment::getShipDate, date)
-                .eq(Shipment::getProductType, PRODUCT_TYPE_WHITE_BAR)
-                .select(Shipment::getStoreId, Shipment::getShipQuantity));
-        Map<Long, BigDecimal> result = new LinkedHashMap<>();
-        for (Shipment s : shipments) {
-            if (s.getStoreId() == null) {
-                continue;
-            }
-            result.merge(s.getStoreId(), nz(s.getShipQuantity()), BigDecimal::add);
-        }
-        return result;
-    }
-
-    /**
-     * 当日该店「白条分割产品总重」kg = max(0, 各白条部位当日入库量之和 − 材料外售同原材料成品当日到店重)。
+     * 指标 7：当日该店「白条分割产品总重」kg = max(0, 各白条部位当日入库量之和 − 材料外售同原材料成品当日到店重)。
      *
      * <p>材料外售成品由白条分割成原材料后再外售，其到店重已随成品记在盘点入库里，属于原材料的外卖去向、
      * 不是白条在门店分割留下的产品，故从入库项中剔除（客户口径：白条到店重 + 外卖产品重 − Σ原材料产品重 = 损耗）。
      * 钳 0 避免材料外售到店重大于入库项时列表出负数。</p>
      */
-    private BigDecimal sumWhiteBarSplitWeight(Long storeId, LocalDate date, Set<Long> cutProductIds) {
-        BigDecimal splitTotal = sumStoreSplitProductWeight(storeId, date, cutProductIds)
-            .subtract(sumMaterialSoldArriveWeight(storeId, date, cutProductIds));
-        return splitTotal.signum() < 0 ? BigDecimal.ZERO : splitTotal;
+    private BigDecimal sumWhiteBarSplitWeight(Long storeId, LocalDate date, Set<Long> cutProductIds,
+                                               BigDecimal materialSoldWeight) {
+        return sumStoreSplitProductWeight(storeId, date, cutProductIds)
+            .subtract(materialSoldWeight).max(BigDecimal.ZERO);
     }
 
-    /**
-     * 当日该店材料外售成品到店实称重合计 kg（白条分割产品总重的扣减项）。
-     *
-     * <p>取「是否原材料外售=是」（{@code is_material_sold=1}）且原材料 ∈ 白条部位字典产品集
-     * （{@code product_material ∈ cutProductIds}）的成品，逐个累加当日发往该店的发货清点实称重
-     * {@code product_weight}（{@link IProductProductionService#sumDeliveredWeightToStore}）。
-     * 口径与门店盘点入库上限项 {@code StoreDailyLedgerServiceImpl.sumMaterialSoldWhiteBarArriveWeight} 同源。</p>
-     *
-     * <p>无门店 / 空字典 / 无命中成品 → 0，不抛。</p>
-     */
-    private BigDecimal sumMaterialSoldArriveWeight(Long storeId, LocalDate date, Set<Long> cutProductIds) {
-        if (storeId == null || cutProductIds == null || cutProductIds.isEmpty()) {
-            return BigDecimal.ZERO;
-        }
-        List<Long> finishedIds = productInfoMapper.selectList(new LambdaQueryWrapper<ProductInfo>()
-                .eq(ProductInfo::getIsMaterialSold, 1)
-                .isNotNull(ProductInfo::getProductMaterial)
-                .in(ProductInfo::getProductMaterial, cutProductIds)
-                .select(ProductInfo::getId))
-            .stream().map(ProductInfo::getId).filter(Objects::nonNull).distinct().toList();
-        BigDecimal sum = BigDecimal.ZERO;
-        for (Long finishedId : finishedIds) {
-            BigDecimal w = productProductionService.sumDeliveredWeightToStore(storeId, finishedId, date);
-            if (w != null && w.signum() > 0) {
-                sum = sum.add(w);
-            }
-        }
-        return sum;
+    private Map<Long, BigDecimal> materialSoldReceipts(LocalDate date, Long storeId, Set<Long> cutProductIds) {
+        return cutProductIds.isEmpty() ? Map.of()
+            : quantities(indicatorMapper.selectMaterialSoldReceipts(currentTenant(), date, storeId, cutProductIds));
     }
 
     /**
@@ -409,7 +435,7 @@ public class StoreLossServiceImpl implements IStoreLossService {
      * 白条部位字典 {@code djs_white_bar_return_product} 的 value（产品业务码 product_id VARCHAR）→ 雪花主键。
      * 空字典 / 无匹配产品 → 空（白条分割产品总重记 0），不抛。
      */
-    private Set<Long> resolveWhiteBarReturnProductIds() {
+    private Set<Long> resolveWhiteBarReturnProductIds(String tenantId) {
         Map<String, String> dict = dictService.getAllDictByDictType(DICT_WHITE_BAR_RETURN_PRODUCT);
         if (dict == null || dict.isEmpty()) {
             log.warn("[STORE-LOSS] 字典 {} 为空，白条分割产品总重记 0", DICT_WHITE_BAR_RETURN_PRODUCT);
@@ -420,10 +446,7 @@ public class StoreLossServiceImpl implements IStoreLossService {
         if (codes.isEmpty()) {
             return Set.of();
         }
-        return productInfoMapper.selectList(new LambdaQueryWrapper<ProductInfo>()
-                .in(ProductInfo::getProductId, codes).select(ProductInfo::getId))
-            .stream().map(ProductInfo::getId).filter(Objects::nonNull)
-            .collect(Collectors.toCollection(TreeSet::new));
+        return new TreeSet<>(indicatorMapper.selectWhiteBarCutProductIds(tenantId, codes));
     }
 
     /** productId(雪花) → 产品单位（product_unit）；产品已删或无单位则该 key 缺省。 */

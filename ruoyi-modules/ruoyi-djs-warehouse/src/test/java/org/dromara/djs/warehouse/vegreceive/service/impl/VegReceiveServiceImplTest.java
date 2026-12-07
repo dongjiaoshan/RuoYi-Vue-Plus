@@ -1,5 +1,11 @@
 package org.dromara.djs.warehouse.vegreceive.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.djs.common.encoder.BizCodeType;
 import org.dromara.djs.common.encoder.IBizCodeGenerator;
@@ -16,8 +22,12 @@ import org.dromara.djs.warehouse.stock.domain.LocationStock;
 import org.dromara.djs.warehouse.stock.mapper.LocationStockMapper;
 import org.dromara.djs.warehouse.vegreceive.domain.VegReceive;
 import org.dromara.djs.warehouse.vegreceive.domain.bo.VegInboundBo;
+import org.dromara.djs.warehouse.vegreceive.domain.bo.VegPurchaseBo;
+import org.dromara.djs.warehouse.vegreceive.domain.vo.VegPurchaseTracePlotVo;
+import org.dromara.djs.warehouse.vegreceive.domain.vo.VegPurchaseTraceVo;
 import org.dromara.djs.warehouse.vegreceive.mapper.VegReceiveMapper;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
@@ -34,6 +44,7 @@ import org.mockito.quality.Strictness;
 import java.math.BigDecimal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -54,6 +65,8 @@ import static org.mockito.Mockito.when;
  *   <li>未配产品 → 兜底篮 product_id=NULL 单键（不抛、入库照常）</li>
  *   <li>已有库存行（addStockByPlotLocation 返 &gt;0）→ 不走兜底 INSERT</li>
  * </ol>
+ *
+ * <p>另覆盖外购收货：猪只耳号（row132）与果蔬溯源码（V7 row101，产品 + 地块篮）。</p>
  *
  * @author djs
  * @since G2
@@ -91,6 +104,15 @@ class VegReceiveServiceImplTest {
     private VegReceiveServiceImpl service;
 
     private MockedStatic<LoginHelper> loginHelperMock;
+
+    /** 外购进地块篮要断言查篮子的 LambdaQueryWrapper SQL，先注册 entity（skill coder-mp-entity-cache-test）。 */
+    @BeforeAll
+    static void initMpEntityCache() {
+        MybatisConfiguration cfg = new MybatisConfiguration();
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(cfg, "");
+        assistant.setCurrentNamespace("test");
+        TableInfoHelper.initTableInfo(assistant, LocationStock.class);
+    }
 
     @BeforeEach
     void setup() {
@@ -489,5 +511,196 @@ class VegReceiveServiceImplTest {
 
         assertThat(service.listTodayOutBarEarNos())
             .containsExactly("01-01-1-251016-001", "01-01-2-251001-005");
+    }
+
+    // ==================== V7 row101：外购果蔬带果蔬溯源码（地块） ====================
+
+    private static final Long PLOT_79 = 9308000000000079L;
+
+    private static VegPurchaseTracePlotVo candidate(Long plotId) {
+        VegPurchaseTracePlotVo vo = new VegPurchaseTracePlotVo();
+        vo.setPlotId(plotId);
+        vo.setPlotCode("A-B4-0-001");
+        return vo;
+    }
+
+    /** 合法的外购果蔬产品 + 一个候选地块（79）。 */
+    private VegPurchaseBo stubPlotPurchase(Long plotId) {
+        VegPurchaseBo bo = stubPurchase(null);
+        bo.setPlotId(plotId);
+        when(vegReceiveMapper.selectPurchaseTracePlots(77001L)).thenReturn(java.util.List.of(candidate(PLOT_79)));
+        return bo;
+    }
+
+    private void verifyNothingWritten() {
+        verify(vegReceiveMapper, Mockito.never()).insert(any(VegReceive.class));
+        verify(stockFlowMapper, Mockito.never()).insert(any(StockFlow.class));
+        verify(locationStockMapper, Mockito.never()).insert(any(LocationStock.class));
+        verify(locationStockMapper, Mockito.never()).addStockById(any(), any(), any());
+        verify(locationStockMapper, Mockito.never()).addByProductLocation(any(), any(), any(), any());
+        verify(locationStockMapper, Mockito.never()).addByProductLocationEarNo(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("row101·选了合法地块且没有可用篮 → 建「产品+地块」篮；流水带地块、类型仍 veg_purchase_in；收货记录不写地块")
+    void testPurchase_WithPlot_InsertsPlotBasket() {
+        VegPurchaseBo bo = stubPlotPurchase(PLOT_79);
+        when(locationStockMapper.selectOne(any())).thenReturn(null);
+
+        service.purchase(bo);
+
+        ArgumentCaptor<LocationStock> basket = ArgumentCaptor.forClass(LocationStock.class);
+        verify(locationStockMapper).insert(basket.capture());
+        assertThat(basket.getValue().getProductId()).isEqualTo(77001L);
+        assertThat(basket.getValue().getPlotId()).isEqualTo(PLOT_79);
+        assertThat(basket.getValue().getLocationId()).isEqualTo(66001L);
+        assertThat(basket.getValue().getProductStock()).isEqualByComparingTo("3.500");
+        assertThat(basket.getValue().getEarNo()).isNull();
+        assertThat(basket.getValue().getSourceBizId()).isNull();
+
+        ArgumentCaptor<StockFlow> flow = ArgumentCaptor.forClass(StockFlow.class);
+        verify(stockFlowMapper).insert(flow.capture());
+        assertThat(flow.getValue().getPlotId()).isEqualTo(PLOT_79);
+        assertThat(flow.getValue().getFlowType()).isEqualTo("veg_purchase_in");
+        assertThat(flow.getValue().getInoutType()).isEqualTo("IN");
+        assertThat(flow.getValue().getProductId()).isEqualTo(77001L);
+        assertThat(flow.getValue().getCropId()).isNull();
+
+        ArgumentCaptor<VegReceive> receive = ArgumentCaptor.forClass(VegReceive.class);
+        verify(vegReceiveMapper).insert(receive.capture());
+        // veg_receive.plot_id 注明仅自产：外购的地块只记在库存篮和流水上
+        assertThat(receive.getValue().getPlotId()).isNull();
+        assertThat(receive.getValue().getReceiveType()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("row101·已有地块篮 → 按主键累加一条；不走会多篮重复加的 addStockByPlotLocation / 通用篮")
+    void testPurchase_WithPlot_AddsToOneExistingBasket() {
+        VegPurchaseBo bo = stubPlotPurchase(PLOT_79);
+        LocationStock existing = new LocationStock();
+        existing.setId(555L);
+        when(locationStockMapper.selectOne(any())).thenReturn(existing);
+        when(locationStockMapper.addStockById(eq(555L), any(), eq(9001L))).thenReturn(1);
+
+        service.purchase(bo);
+
+        verify(locationStockMapper, times(1)).addStockById(eq(555L), eq(new BigDecimal("3.500")), eq(9001L));
+        verify(locationStockMapper, Mockito.never()).insert(any(LocationStock.class));
+        verify(vegReceiveMapper, Mockito.never()).addStockByPlotLocation(any(), any(), any(), any(), any());
+        verify(locationStockMapper, Mockito.never()).addByProductLocation(any(), any(), any(), any());
+        verify(locationStockMapper, Mockito.never()).addByProductLocationEarNo(any(), any(), any(), any(), any());
+
+        // 找篮子的条件：同库位同产品同地块、非耳号 / 白条 / 来源绑定 / 三期篮，只取一条
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<LocationStock>> cap = ArgumentCaptor.forClass(Wrapper.class);
+        verify(locationStockMapper).selectOne(cap.capture());
+        AbstractWrapper<?, ?, ?> w = (AbstractWrapper<?, ?, ?>) cap.getValue();
+        String sql = w.getTargetSql();
+        assertThat(sql)
+            .contains("location_id = ?", "product_id = ?", "plot_id = ?", "third_phase = ?")
+            .contains("ear_no IS NULL", "white_bar_no IS NULL", "source_biz_id IS NULL")
+            .contains("ORDER BY id ASC")
+            .endsWith("LIMIT 1");
+        assertThat(w.getParamNameValuePairs().values()).contains(66001L, 77001L, PLOT_79, 0);
+    }
+
+    @Test
+    @DisplayName("row101·查到的篮子累加失败（刚被删）→ 兜底新建地块篮，不丢库存")
+    void testPurchase_WithPlot_FallsBackToInsertWhenAddFails() {
+        VegPurchaseBo bo = stubPlotPurchase(PLOT_79);
+        LocationStock gone = new LocationStock();
+        gone.setId(556L);
+        when(locationStockMapper.selectOne(any())).thenReturn(gone);
+        when(locationStockMapper.addStockById(eq(556L), any(), any())).thenReturn(0);
+
+        service.purchase(bo);
+
+        ArgumentCaptor<LocationStock> basket = ArgumentCaptor.forClass(LocationStock.class);
+        verify(locationStockMapper).insert(basket.capture());
+        assertThat(basket.getValue().getPlotId()).isEqualTo(PLOT_79);
+    }
+
+    @Test
+    @DisplayName("row101·地块不在候选里 → 拒绝，一行都不写")
+    void testPurchase_PlotNotCandidate_Rejected() {
+        VegPurchaseBo bo = stubPlotPurchase(9308000000000071L);
+
+        assertThatThrownBy(() -> service.purchase(bo))
+            .isInstanceOf(ServiceException.class)
+            .hasMessageContaining("不在近30天出库地块里");
+
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("row101·地块和耳号同时传 → 拒绝，一行都不写")
+    void testPurchase_PlotAndEarNo_Rejected() {
+        VegPurchaseBo bo = stubPlotPurchase(PLOT_79);
+        bo.setPigEarNo("01-01-1-251016-001");
+
+        assertThatThrownBy(() -> service.purchase(bo))
+            .isInstanceOf(ServiceException.class)
+            .hasMessageContaining("不能同时填写");
+
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("row101·不传地块 → 与原行为一致进通用篮，流水和新建篮都没有地块，不查候选")
+    void testPurchase_WithoutPlot_KeepsGeneralBasket() {
+        VegPurchaseBo bo = stubPurchase(null);
+        when(locationStockMapper.addByProductLocation(anyLong(), anyLong(), any(), anyLong())).thenReturn(0);
+
+        service.purchase(bo);
+
+        verify(vegReceiveMapper, Mockito.never()).selectPurchaseTracePlots(any());
+        verify(locationStockMapper, Mockito.never()).selectOne(any());
+        ArgumentCaptor<LocationStock> basket = ArgumentCaptor.forClass(LocationStock.class);
+        verify(locationStockMapper).insert(basket.capture());
+        assertThat(basket.getValue().getPlotId()).isNull();
+        ArgumentCaptor<StockFlow> flow = ArgumentCaptor.forClass(StockFlow.class);
+        verify(stockFlowMapper).insert(flow.capture());
+        assertThat(flow.getValue().getPlotId()).isNull();
+    }
+
+    @Test
+    @DisplayName("row101·没配追溯码配置 → enabled=false、不查地块")
+    void testPurchaseTracePlots_NotConfigured() {
+        stubPurchase(null);
+        when(vegReceiveMapper.countPurchaseTraceConfig(77001L)).thenReturn(0);
+
+        VegPurchaseTraceVo vo = service.getPurchaseTracePlots(77001L);
+
+        assertThat(vo.isEnabled()).isFalse();
+        assertThat(vo.getPlots()).isEmpty();
+        verify(vegReceiveMapper, Mockito.never()).selectPurchaseTracePlots(any());
+    }
+
+    @Test
+    @DisplayName("row101·配了追溯码配置 → enabled=true + 候选地块（可能为空）")
+    void testPurchaseTracePlots_Configured() {
+        stubPurchase(null);
+        when(vegReceiveMapper.countPurchaseTraceConfig(77001L)).thenReturn(1);
+        when(vegReceiveMapper.selectPurchaseTracePlots(77001L)).thenReturn(java.util.List.of(candidate(PLOT_79)));
+
+        VegPurchaseTraceVo vo = service.getPurchaseTracePlots(77001L);
+
+        assertThat(vo.isEnabled()).isTrue();
+        assertThat(vo.getPlots()).extracting(VegPurchaseTracePlotVo::getPlotId).containsExactly(PLOT_79);
+    }
+
+    @Test
+    @DisplayName("row101·不支持外购的产品查候选 → 抛错，不查配置")
+    void testPurchaseTracePlots_NotPurchasable_Rejected() {
+        ProductInfo p = new ProductInfo();
+        p.setId(77002L);
+        p.setProductName("丝瓜");
+        p.setProductType(1);
+        p.setProductAttr(2);
+        p.setIsBuyOut(0);
+        when(productInfoMapper.selectOne(any())).thenReturn(p);
+
+        assertThatThrownBy(() -> service.getPurchaseTracePlots(77002L)).isInstanceOf(ServiceException.class);
+        verify(vegReceiveMapper, Mockito.never()).countPurchaseTraceConfig(any());
     }
 }

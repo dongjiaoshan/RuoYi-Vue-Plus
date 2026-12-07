@@ -255,6 +255,23 @@ class InoutStatMapperSqlContractTest {
     }
 
     @Test
+    @DisplayName("V7-R98：出库门店筛选按「出库门店」列同一条关联过滤，列表 / 汇总卡 / 明细 / 导出同吃")
+    void outStoreFilterUsesStoreColumnJoinAcrossAllOutViews() throws Exception {
+        String filter = "<if test=\"query.outstoreid != null\"> and s.id = #{query.outstoreid} </if>";
+        String summary = normalizedSql("selectOutSummary", String.class, InoutStatQuery.class, List.class);
+        for (String sql : List.of(outPageSql(), outListSql(), summary, outDetailPageSql())) {
+            assertThat(sql).contains(filter);
+            // 门店列取名与过滤读同一个别名 s（出库流水 → 需求 → 门店）
+            assertThat(sql).contains("left join t_md_store s on s.id = d.store_id and s.tenant_id = f.tenant_id");
+        }
+        // 入库统计没有门店维度，不能被这个参数影响
+        String inSummary = normalizedSql("selectInSummary", String.class, InoutStatQuery.class, List.class);
+        for (String sql : List.of(inPageSql(), inDetailPageSql(), inSummary)) {
+            assertThat(sql).doesNotContain("outstoreid");
+        }
+    }
+
+    @Test
     @DisplayName("V7-R25：汇总覆盖完整筛选行集，按产品主键去重及KG分流")
     void totalsShareFiltersAndAreNotPaged() throws Exception {
         String in = normalizedSql("selectInSummary", String.class, InoutStatQuery.class, List.class);

@@ -17,7 +17,15 @@ import org.dromara.djs.breed.dashboard.mapper.AggregateQueryMapper;
 import org.dromara.djs.breed.dashboard.mapper.AnnualIndicatorMapper;
 import org.dromara.djs.breed.dashboard.mapper.FarmIndicatorRecordMapper;
 import org.dromara.djs.breed.dashboard.mapper.MonthlyProductionMapper;
+import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper;
+import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.GroupMember;
+import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.IndividualWeaning;
+import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.MarketingEvent;
+import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.WeanedLitter;
+import org.dromara.djs.breed.dashboard.mapper.ProductionIndicatorMapper.WeaningBatchRow;
 import org.dromara.djs.breed.dashboard.mapper.SowRecordMapper;
+import org.dromara.djs.breed.core.service.IAgeBucketingService;
+import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper;
 import org.dromara.djs.breed.production.mapper.SowPerformanceMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -43,6 +51,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -50,6 +59,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
@@ -98,14 +108,22 @@ class DashboardServiceImplTest {
     @Mock
     private org.dromara.djs.breed.production.service.IFattenAgeStageService fattenAgeStageService;
 
+    @Mock
+    private ProductionIndicatorMapper productionIndicatorMapper;
+
     private DashboardServiceImpl service;
+
+    @Mock
+    private StockStructureMapper stockStructureMapper;
 
     @BeforeEach
     void setup() {
         service = new DashboardServiceImpl(
             sowRecordMapper, monthlyProductionMapper, annualIndicatorMapper, aggregateQueryMapper,
             farmIndicatorRecordMapper, farrowingRateMapper, weaningAggregateSyncMapper,
-            sowPerformanceMapper, productionCycleConfigService, fattenAgeStageService);
+            sowPerformanceMapper, productionCycleConfigService, fattenAgeStageService,
+            new ProductionIndicatorCalculator(productionIndicatorMapper),
+            new StockStructureWriter(stockStructureMapper, mock(IAgeBucketingService.class)));
     }
 
     @Test
@@ -321,10 +339,6 @@ class DashboardServiceImplTest {
             .thenReturn(0);
         when(aggregateQueryMapper.sumLiveBornInRange(anyString(), any(), any())).thenReturn(0);
         when(aggregateQueryMapper.sumWeanedInRange(anyString(), any(), any())).thenReturn(0);
-        Map<String, Object> mk = new LinkedHashMap<>();
-        mk.put("cnt", 0L);
-        mk.put("weight", BigDecimal.ZERO);
-        when(aggregateQueryMapper.aggregateMarketingInRange(anyString(), any(), any())).thenReturn(mk);
         when(aggregateQueryMapper.countAliveSows(anyString())).thenReturn(20);
         // BRD-STAT-001 新增链路 stub（无母猪 → sow_performance 不写；日表 existing null → insert）
         when(aggregateQueryMapper.selectAliveSows(anyString())).thenReturn(new ArrayList<>());
@@ -358,10 +372,6 @@ class DashboardServiceImplTest {
         when(aggregateQueryMapper.countStatusEventInRange(anyString(), any(), any(), any())).thenReturn(0);
         when(aggregateQueryMapper.sumLiveBornInRange(anyString(), any(), any())).thenReturn(0);
         when(aggregateQueryMapper.sumWeanedInRange(anyString(), any(), any())).thenReturn(0);
-        Map<String, Object> mk = new LinkedHashMap<>();
-        mk.put("cnt", 0L);
-        mk.put("weight", BigDecimal.ZERO);
-        when(aggregateQueryMapper.aggregateMarketingInRange(anyString(), any(), any())).thenReturn(mk);
         when(aggregateQueryMapper.countAliveSows(anyString())).thenReturn(0);
 
         String result = service.triggerAggregate(null);
@@ -473,14 +483,24 @@ class DashboardServiceImplTest {
             snap("piglet", "", 20)
         ));
         when(aggregateQueryMapper.countReserve230OnSnapshot(anyString(), any())).thenReturn(1);
+        when(productionIndicatorMapper.countIntroducedReserve(anyString(), any())).thenReturn(1);
+        List<GroupMember> endGroups = new ArrayList<>();
+        for (int i = 1; i <= 30; i++) {
+            endGroups.add(new GroupMember(i, "fattening", "fattening", null, null));
+        }
+        for (int i = 31; i <= 50; i++) {
+            endGroups.add(new GroupMember(i, "piglet", "piglet", null, null));
+        }
+        when(productionIndicatorMapper.endGroupMembers(anyString(), any())).thenReturn(endGroups);
 
-        // 出栏聚合 stub：2 头 / 200kg / 背膘 90mm 共 2 头有背膘
-        Map<String, Object> mkt = new LinkedHashMap<>();
-        mkt.put("cnt", 2L);
-        mkt.put("weight", new BigDecimal("200"));
-        mkt.put("backfatSum", new BigDecimal("90"));
-        mkt.put("backfatCnt", 2L);
-        when(aggregateQueryMapper.aggregateMarketingForDay(anyString(), any(), any())).thenReturn(mkt);
+        // 两笔正常育肥出栏共 200 kg，独立背膘取样合计 90 mm。
+        LocalDateTime at = LocalDate.of(2026, 6, 25).atTime(12, 0);
+        when(productionIndicatorMapper.marketingEvents(anyString(), any(), any(), anyBoolean())).thenReturn(List.of(
+            new MarketingEvent(1, 1, at, null, "fattening", null, new BigDecimal("110"), at.toLocalDate(), null, null),
+            new MarketingEvent(2, 2, at, null, "fattening", null, new BigDecimal("90"), at.toLocalDate(), null, null)
+        ));
+        when(aggregateQueryMapper.aggregateBackfatForDay(anyString(), any(), any()))
+            .thenReturn(mapOfAll("backfatSum", new BigDecimal("90"), "backfatCnt", 2));
         // 断奶总重 / 饲养天数(日增重分母) / 生长天数(独立指标) stub
         Map<String, Object> wean = new LinkedHashMap<>();
         wean.put("weanWeightSum", new BigDecimal("40"));
@@ -499,8 +519,8 @@ class DashboardServiceImplTest {
         FarmIndicatorRecord r = cap.getValue();
         // 生产母猪 = 非后备非终止非空 = PZ(3) + FM(5) + KH(1) = 9
         assertThat(r.getEndProductionSowCount()).isEqualTo(9);
-        // 后备 = HB = 2；非生产 = KH = 1
-        assertThat(r.getEndReserveCount()).isEqualTo(2);
+        // 后备以引种和首配记录核实，仅一头符合；非生产 = KH = 1。
+        assertThat(r.getEndReserveCount()).isEqualTo(1);
         assertThat(r.getEndNonprodSowCount()).isEqualTo(1);
         // 公/肥/仔
         assertThat(r.getEndBoarCount()).isEqualTo(4);
@@ -652,11 +672,9 @@ class DashboardServiceImplTest {
     /** triggerAggregate 全链路跑通所需的最小 stub（本节只关心快照 / 期末存栏，其余给空值不让它炸）。 */
     private void stubMinimalAggregatePaths() {
         Map<String, Object> mkt = new LinkedHashMap<>();
-        mkt.put("cnt", 0L);
-        mkt.put("weight", BigDecimal.ZERO);
         mkt.put("backfatSum", BigDecimal.ZERO);
         mkt.put("backfatCnt", 0L);
-        when(aggregateQueryMapper.aggregateMarketingForDay(anyString(), any(), any())).thenReturn(mkt);
+        when(aggregateQueryMapper.aggregateBackfatForDay(anyString(), any(), any())).thenReturn(mkt);
         Map<String, Object> wean = new LinkedHashMap<>();
         wean.put("weanWeightSum", BigDecimal.ZERO);
         wean.put("marketingWeightWeaned", BigDecimal.ZERO);
@@ -777,7 +795,7 @@ class DashboardServiceImplTest {
             .thenReturn(mapOfAll("sumWeanedPiglet", 188, "sumWeaningSow", 16));
         when(aggregateQueryMapper.selectSowDaysInRange(anyString(), any(), any()))
             .thenReturn(mapOfAll("pregDays", 5016, "sowDays", 5430, "dayRows", 37,
-                "firstDay", LocalDate.of(2026, 8, 8)));
+                "firstDay", LocalDate.of(2026, 8, 8), "lastDay", LocalDate.of(2026, 9, 13)));
 
         service.triggerAggregate(LocalDate.of(2026, 9, 13));
 
@@ -787,11 +805,12 @@ class DashboardServiceImplTest {
         // 5016/5430 = 0.923757 → ×365 ÷115 = 2.931924 → ×11.750 = 34.450
         assertThat(a.getPsy()).isEqualByComparingTo("34.450");
         assertThat(a.getPsyStatFrom()).isEqualTo(LocalDate.of(2026, 8, 8));
+        assertThat(a.getPsyStatTo()).as("养殖 121").isEqualTo(LocalDate.of(2026, 9, 13));
         assertThat(a.getPsyStatDays()).isEqualTo(37);
     }
 
     @Test
-    @DisplayName("年度: 母猪头日为 0 则 PSY=0 不炸，区间起点回落年初")
+    @DisplayName("年度: 母猪头日为 0 则 PSY=0 不炸，无日报时区间为空")
     void testAnnualPsyZeroWhenNoSowDays() {
         stubAggregateSkeleton();
         when(aggregateQueryMapper.selectSowDaysInRange(anyString(), any(), any()))
@@ -803,7 +822,8 @@ class DashboardServiceImplTest {
         verify(annualIndicatorMapper).insert(cap.capture());
         AnnualIndicator a = cap.getValue();
         assertThat(a.getPsy()).isEqualByComparingTo("0");
-        assertThat(a.getPsyStatFrom()).isEqualTo(LocalDate.of(2026, 1, 1));
+        assertThat(a.getPsyStatFrom()).isNull();
+        assertThat(a.getPsyStatTo()).isNull();
     }
 
     @Test
@@ -848,7 +868,8 @@ class DashboardServiceImplTest {
         when(aggregateQueryMapper.sumIndicatorRange(anyString(), any(), any()))
             .thenReturn(mapOfAll("sumEndProductionSow", 6409, "sumEndNonprodSow", 101,
                 "sumEndReserve230", 37));
-        when(aggregateQueryMapper.countIndicatorDays(anyString(), any(), any())).thenReturn(46);
+        when(aggregateQueryMapper.selectSowDaysInRange(anyString(), any(), any()))
+            .thenReturn(mapOfAll("dayRows", 46));
 
         service.triggerAggregate(LocalDate.of(2026, 9, 13));
 
@@ -988,6 +1009,179 @@ class DashboardServiceImplTest {
     }
 
     /** triggerAggregate 跑通所需的最小 stub 集（各 upsert 的通用依赖）。 */
+    @Test
+    void monthlyBreedingFarrowingAndTransfersPersistRatesAndTheirBases() {
+        var period = YearMonth.of(2025, 11);
+        stubAggregateSkeleton();
+        when(aggregateQueryMapper.countDistinctBreedingSowInRange(anyString(), any(), any())).thenReturn(2);
+        when(productionIndicatorMapper.countRepeatBreeding(anyString(), any(), any())).thenReturn(1);
+        when(productionIndicatorMapper.firstBreedingMeasures(anyString(), any(), any()))
+            .thenReturn(mapOfAll("entryDays", 101, "entryCount", 2, "reserveAge", 468, "reserveAgeCount", 2));
+        when(productionIndicatorMapper.farrowTotals(anyString(), any(), any())).thenReturn(mapOfAll("farrowSows", 4));
+        when(productionIndicatorMapper.farrowMeasures(anyString(), any(), any(), anyBoolean())).thenReturn(mapOfAll(
+            "paritySum", 7, "parityCount", 3, "smallLitters", 3, "healthy", 10, "healthyRecords", 3, "healthyTotal", 17,
+            "totalBorn", 26, "liveBorn", 21, "deadBorn", 3, "mummyBorn", 2, "weakBorn", 4, "gestationDays", 239,
+            "gestationCount", 2, "birthWeight", new BigDecimal("18.25"), "weighedPiglets", 13));
+        when(aggregateQueryMapper.sumWeanedInRange(anyString(), any(), any())).thenReturn(5);
+        when(aggregateQueryMapper.sumWeanedWeightInRange(anyString(), any(), any())).thenReturn(new BigDecimal("12"));
+        when(productionIndicatorMapper.weanedPigletMeasures(anyString(), any(), any()))
+            .thenReturn(mapOfAll("ageDaysSum", 64, "ageValidCount", 3));
+        when(productionIndicatorMapper.weaningTransferMeasures(anyString(), any(), any()))
+            .thenReturn(mapOfAll("ageSum", 68, "ageCount", 3, "weightSum", new BigDecimal("12"), "weightCount", 2));
+        when(productionIndicatorMapper.medicineTimes(anyString(), any(), any(), anyBoolean()))
+            .thenReturn(mapOfAll("vaccine", 5, "health", 2, "treatment", 1));
+
+        service.aggregateRollups("1001", period.atDay(15), List.of(period), List.of());
+        var persisted = ArgumentCaptor.forClass(MonthlyProduction.class);
+        verify(monthlyProductionMapper).insert(persisted.capture());
+        var row = persisted.getValue();
+        assertThat(row.getBreedingSowCount()).as("养殖 44").isEqualTo(2);
+        assertThat(row.getRepeatBreedingSowCount()).as("养殖 45").isEqualTo(1);
+        assertThat(row.getRepeatBreedingRate()).as("养殖 46").isEqualByComparingTo("50.00");
+        assertThat(row.getAvgEntryFirstBreedDays()).as("养殖 48").isEqualByComparingTo("50.5");
+        assertThat(row.getAvgReserveFirstBreedAgeDays()).as("养殖 49").isEqualByComparingTo("234.0");
+        assertThat(row.getAvgFarrowParity()).as("养殖 57").isEqualByComparingTo("2.33");
+        assertThat(row.getSmallLiveBornLitterRate()).as("养殖 58").isEqualByComparingTo("75.00");
+        assertThat(row.getHealthyBornCount()).as("养殖 59").isEqualTo(10);
+        assertThat(row.getAvgHealthyBornPerLitter()).as("养殖 60").isEqualByComparingTo("2.500");
+        assertThat(row.getDeadBornRate()).as("养殖 61").isEqualByComparingTo("11.54");
+        assertThat(row.getAvgDeadBornPerLitter()).as("养殖 62").isEqualByComparingTo("0.750");
+        assertThat(row.getMummyBornRate()).as("养殖 63").isEqualByComparingTo("7.69");
+        assertThat(row.getAvgMummyBornPerLitter()).as("养殖 64").isEqualByComparingTo("0.500");
+        assertThat(row.getAvgGestationDays()).as("养殖 65").isEqualByComparingTo("119.5");
+        assertThat(row.getAvgBirthWeight()).as("养殖 66").isEqualByComparingTo("1.404");
+        assertThat(row.getAvgWeanedWeight()).as("养殖 69 / 养殖 101").isEqualByComparingTo("2.400");
+        assertThat(row.getAvgWeanAgeDays()).as("养殖 71").isEqualByComparingTo("21.3");
+        assertThat(row.getVaccinePigTimes()).as("养殖 85").isEqualTo(5);
+        assertThat(row.getHealthPigTimes()).as("养殖 86").isEqualTo(2);
+        assertThat(row.getTreatmentPigTimes()).as("养殖 87").isEqualTo(1);
+        assertThat(row.getAvgWeaningTransferAgeDays()).as("养殖 103").isEqualByComparingTo("22.7");
+        assertThat(row.getAvgWeaningTransferWeight()).as("养殖 104").isEqualByComparingTo("6.000");
+        assertThat(row.getHealthyBornRate()).as("养殖 106").isEqualByComparingTo("58.82");
+        assertThat(row.getAvgWeakBornPerLitter()).as("养殖 107").isEqualByComparingTo("1.000");
+        assertThat(row.getWeakBornRate()).as("养殖 108").isEqualByComparingTo("15.38");
+    }
+
+    @Test
+    void monthlyRollupWeightsInventoryAndKeepsBirthLitterAndActualDeathCohortsIndependent() {
+        LocalDate feb1 = LocalDate.of(2025, 2, 1);
+        LocalDate feb2 = feb1.plusDays(1);
+        LocalDate jan12 = LocalDate.of(2025, 1, 12);
+        var period = YearMonth.from(feb1);
+        stubAggregateSkeleton();
+        var marketing = new MarketingEvent(30, 1, feb1.atStartOfDay(), "fattening", "sow", feb1.minusDays(99),
+            new BigDecimal("80"), feb1, feb1.minusDays(180), new BigDecimal("20"));
+        when(productionIndicatorMapper.marketingEvents(anyString(), any(), any(), anyBoolean())).thenReturn(List.of(marketing));
+        when(productionIndicatorMapper.weanedLitters(anyString(), any(), any()))
+            .thenReturn(List.of(new WeanedLitter(7, jan12, feb1, 10)));
+        when(productionIndicatorMapper.weaningBatches(anyString(), any(), any())).thenReturn(List.of(
+            new WeaningBatchRow(7L, null, null, 2, feb1.atStartOfDay()),
+            new WeaningBatchRow(7L, null, null, 3, LocalDate.of(2025, 3, 2).atStartOfDay())));
+        when(productionIndicatorMapper.terminalEvents(anyString(), any(), any(), anyBoolean())).thenReturn(List.of(
+            terminal(1, "DIE", feb1, "piglet", null, jan12, 7L, null),
+            terminal(2, "ELIMINATE", feb2, "sow", "DN", null, null, 5),
+            terminal(3, "DIE", feb2, "sow", "PZ", null, null, null),
+            terminal(4, "DIE", feb2, "fattening", null, null, null, null),
+            terminal(5, "ELIMINATE", feb2, "fattening", null, null, null, null)));
+        when(aggregateQueryMapper.countIndicatorDays(anyString(), any(), any())).thenReturn(3);
+        when(aggregateQueryMapper.sumIndicatorRange(anyString(), any(), any())).thenReturn(mapOfAll(
+            "sumEndProductionSow", 9, "sumEndFattening", 12, "sumDeathPig", 3, "sumCullingPig", 2,
+            "sumReturnHeat", 2, "sumEmptySow", 1, "sumAbortion", 2, "sumNewProductionSow", 1,
+            "sumFeedWeight", new BigDecimal("55"), "sumOrganicFeedWeight", new BigDecimal("35")));
+        var lastDay = new FarmIndicatorRecord();
+        lastDay.setStatDate(feb2);
+        lastDay.setEndProductionSowCount(5);
+        when(farmIndicatorRecordMapper.selectLastIndicatorDay(anyString(), any(), any())).thenReturn(lastDay);
+        when(farmIndicatorRecordMapper.selectEndPigletCount(anyString(), any())).thenReturn(2);
+        when(productionIndicatorMapper.farrowMeasures(anyString(), any(), any(), anyBoolean())).thenReturn(mapOfAll("liveBorn", 8));
+        when(productionIndicatorMapper.countPregnancyLoss(anyString(), any(), any())).thenReturn(2);
+
+        service.aggregateRollups("1001", feb2, List.of(period), List.of());
+        var persisted = ArgumentCaptor.forClass(MonthlyProduction.class);
+        verify(monthlyProductionMapper).insert(persisted.capture());
+        var row = persisted.getValue();
+
+        assertThat(row.getFarrowLossRate()).as("养殖 72").isEqualByComparingTo("10.00");
+        assertThat(row.getAvgMarketingAgeDays()).as("养殖 75").isEqualByComparingTo("180.0");
+        assertThat(row.getAvgDailyGainGrams()).as("养殖 76").isEqualByComparingTo("600.0");
+        assertThat(row.getPigletDeathCount()).as("养殖 77").isEqualTo(1);
+        assertThat(row.getProductionSowCullRate()).as("养殖 78").isEqualByComparingTo("33.33");
+        assertThat(row.getProductionSowDeathRate()).as("养殖 79").isEqualByComparingTo("33.33");
+        assertThat(row.getFarrowingHouseDeathRate()).as("养殖 80").isEqualByComparingTo("10.00");
+        assertThat(row.getFatteningDeathRate()).as("养殖 81").isEqualByComparingTo("25.00");
+        assertThat(row.getFatteningCullRate()).as("养殖 82").isEqualByComparingTo("25.00");
+        assertThat(row.getFeedWeightKg()).as("养殖 83").isEqualByComparingTo("55");
+        assertThat(row.getOrganicFeedWeightKg()).as("养殖 84").isEqualByComparingTo("35");
+        assertThat(row.getDeathCullCount()).as("养殖 91").isEqualTo(5);
+        assertThat(row.getReturnHeatCount()).as("养殖 93").isEqualTo(2);
+        assertThat(row.getEmptySowCount()).as("养殖 94").isEqualTo(1);
+        assertThat(row.getAbortionCount()).as("养殖 95").isEqualTo(2);
+        assertThat(row.getEndProductionSowStock()).as("养殖 96").isEqualTo(5);
+        assertThat(row.getEndProductionSowStockDate()).isEqualTo(feb2);
+        assertThat(row.getAvgProdSowStock()).as("养殖 97").isEqualByComparingTo("3");
+        assertThat(row.getIndicatorDayCount()).isEqualTo(3);
+        assertThat(row.getAvgPigletDeathAgeDays()).as("养殖 98").isEqualByComparingTo("20.0");
+        assertThat(row.getAvgBirthLitterWeanedPiglets()).as("养殖 102 有效批次共5头").isEqualByComparingTo("5.000");
+        assertThat(row.getProductionSowReplacementRate()).as("养殖 109").isEqualByComparingTo("33.33");
+        assertThat(row.getAvgCulledSowParity()).as("养殖 110").isEqualByComparingTo("5.00");
+        assertThat(row.getPregnancyLossRate()).as("养殖 111").isEqualByComparingTo("66.67");
+    }
+
+    @Test
+    void annualIndicatorsUseExactStockDaysAndUnroundedTotals() {
+        stubAggregateSkeleton();
+        LocalDate first = LocalDate.of(2025, 1, 31);
+        LocalDate last = LocalDate.of(2025, 2, 3);
+        when(aggregateQueryMapper.selectSowDaysInRange(anyString(), any(), any()))
+            .thenReturn(mapOfAll("dayRows", 3, "firstDay", first, "lastDay", last));
+        when(aggregateQueryMapper.sumIndicatorRange(anyString(), any(), any())).thenReturn(mapOfAll(
+            "sumEndProductionSow", 151, "sumEndFattening", 60, "sumFarrowSow", 4,
+            "sumFeedWeight", new BigDecimal("31.257"), "sumOrganicFeedWeight", new BigDecimal("20.134")));
+        when(productionIndicatorMapper.terminalEvents(anyString(), any(), any(), eq(true))).thenReturn(List.of(
+            terminal(1, "DIE", first, "sow", "PZ", null, null, null),
+            terminal(2, "DIE", last, "sow", "PZ", null, null, null),
+            terminal(3, "ELIMINATE", first, "sow", "DN", null, null, null),
+            terminal(4, "DIE", first, "fattening", "YF", null, null, null),
+            terminal(5, "ELIMINATE", last, "fattening", "YF", null, null, null)));
+        when(productionIndicatorMapper.medicineTimes(anyString(), any(), any(), eq(true)))
+            .thenReturn(mapOfAll("vaccine", 5, "health", 2, "treatment", 1));
+        when(productionIndicatorMapper.farrowMeasures(anyString(), any(), any(), eq(true)))
+            .thenReturn(mapOfAll("gestationDays", 345, "gestationCount", 3));
+        when(productionIndicatorMapper.marketingEvents(anyString(), any(), any(), eq(true))).thenReturn(List.of(
+            new MarketingEvent(7, 7, first.atStartOfDay(), "fattening", "sow", null, new BigDecimal("100"),
+                first, first.minusDays(175), null),
+            new MarketingEvent(8, 8, last.atStartOfDay(), "fattening", "fattening", null, new BigDecimal("100"),
+                last, null, null)));
+
+        service.aggregateRollups("1001", last, List.of(), List.of((short) 2025));
+
+        var result = ArgumentCaptor.forClass(AnnualIndicator.class);
+        verify(annualIndicatorMapper).insert(result.capture());
+        var annual = result.getValue();
+        assertThat(annual.getAvgProdSowStock()).isEqualByComparingTo("50.333");
+        assertThat(annual.getAvgFatteningStock()).isEqualByComparingTo("20.000");
+        assertThat(annual.getProductionSowCullRate()).as("养殖 117").isEqualByComparingTo("1.99");
+        assertThat(annual.getMortalityRate()).as("养殖 118").isEqualByComparingTo("3.97");
+        assertThat(annual.getFatteningCullRate()).as("养殖 119").isEqualByComparingTo("5.00");
+        assertThat(annual.getFatteningDeathRate()).as("养殖 120").isEqualByComparingTo("5.00");
+        assertThat(annual.getPsyStatTo()).as("养殖 121").isEqualTo(last);
+        assertThat(annual.getFarrowingsPerSow()).as("养殖 122").isEqualByComparingTo("0.08");
+        assertThat(annual.getFeedWeightKg()).as("养殖 123").isEqualByComparingTo("31.257");
+        assertThat(annual.getOrganicFeedWeightKg()).as("养殖 124").isEqualByComparingTo("20.134");
+        assertThat(annual.getVaccinePigTimes()).as("养殖 125").isEqualTo(5);
+        assertThat(annual.getHealthPigTimes()).as("养殖 126").isEqualTo(2);
+        assertThat(annual.getTreatmentPigTimes()).as("养殖 127").isEqualTo(1);
+        assertThat(annual.getAvgMarketingAgeDays()).as("养殖 128").isEqualByComparingTo("175.0");
+        assertThat(annual.getMarketingMissingBirthCount()).isEqualTo(1);
+        assertThat(annual.getAvgGestationDays()).as("养殖 130").isEqualByComparingTo("115.0");
+    }
+
+    private ProductionIndicatorMapper.TerminalEvent terminal(long id, String event, LocalDate day, String type,
+                                                              String status, LocalDate birth, Long farrow, Integer parity) {
+        return new ProductionIndicatorMapper.TerminalEvent(id, event, day.atStartOfDay(), id, day.atStartOfDay(),
+            status, type, null, null, null, birth, farrow, parity);
+    }
+
     private void stubAggregateSkeleton() {
         when(aggregateQueryMapper.countByLifecycle(anyString(), any())).thenReturn(new ArrayList<>());
         when(aggregateQueryMapper.countStatusEventInRange(anyString(), any(), any(), any())).thenReturn(0);
@@ -998,6 +1192,103 @@ class DashboardServiceImplTest {
         when(monthlyProductionMapper.selectOne(any())).thenReturn(null);
         when(annualIndicatorMapper.selectOne(any())).thenReturn(null);
         when(farmIndicatorRecordMapper.selectOne(any())).thenReturn(null);
+    }
+
+    @Test
+    void productionIndicatorsReachDayMonthAndYearOnAggregate() {
+        stubAggregateSkeleton();
+        LocalDate date = LocalDate.of(2025, 2, 1);
+        var marketing = new MarketingEvent(1, 2, date.atStartOfDay(), null, "fattening", null, new BigDecimal("110"), date, null, null);
+        when(productionIndicatorMapper.marketingEvents(anyString(), any(), any(), anyBoolean())).thenReturn(List.of(marketing));
+        when(productionIndicatorMapper.weanedPigletMeasures(anyString(), any(), any()))
+            .thenReturn(mapOfAll("ageDaysSum", 46, "ageValidCount", 2, "weightSum", new BigDecimal("18"), "weightValidCount", 3));
+        when(productionIndicatorMapper.farrowTotals(anyString(), any(), any()))
+            .thenReturn(mapOfAll("deformedBorn", 0, "firstParity", 1));
+        when(aggregateQueryMapper.sumIndicatorRange(anyString(), any(), any()))
+            .thenReturn(mapOfAll("sumAbortion", 2, "sumWeanedPiglet", 1, "sumWeaningSow", 1));
+        when(productionIndicatorMapper.dailyAbnormalTotals(anyString(), any(), any()))
+            .thenReturn(mapOfAll("returnHeat", 1, "emptySow", 2, "abortion", 2));
+        when(productionIndicatorMapper.countFirstReserveBreeding(anyString(), any(), any())).thenReturn(2);
+        when(productionIndicatorMapper.endGroupMembers(anyString(), eq(date)))
+            .thenReturn(List.of(new GroupMember(5, "sow", "sow", null, null)));
+        when(productionIndicatorMapper.weanedLitters(anyString(), any(), any()))
+            .thenReturn(List.of(new WeanedLitter(7, date.minusDays(21), date, 0)));
+        when(productionIndicatorMapper.weaningBatches(anyString(), any(), any()))
+            .thenReturn(List.of(new WeaningBatchRow(7L, 7L, 8L, 1, date.atStartOfDay())));
+        when(aggregateQueryMapper.sumWeanedInRange(anyString(), any(), any())).thenReturn(1);
+
+        service.triggerAggregate(date);
+
+        var daily = ArgumentCaptor.forClass(FarmIndicatorRecord.class);
+        var monthly = ArgumentCaptor.forClass(MonthlyProduction.class);
+        var annual = ArgumentCaptor.forClass(AnnualIndicator.class);
+        verify(farmIndicatorRecordMapper).insert(daily.capture());
+        verify(monthlyProductionMapper).insert(monthly.capture());
+        verify(annualIndicatorMapper).insert(annual.capture());
+        assertThat(daily.getValue().getAvgEntryWeight()).isEqualByComparingTo("6");
+        assertThat(daily.getValue().getFarrowDeformedBornCount()).isZero();
+        assertThat(daily.getValue().getFarrowDeadBornCount()).isNull();
+        assertThat(daily.getValue().getProductionSowHeadDays()).isEqualTo(1);
+        assertThat(daily.getValue().getWeaningSowCount()).isEqualTo(1);
+        assertThat(daily.getValue().getNewProductionSowCount()).isEqualTo(2);
+        assertThat(daily.getValue().getReturnHeatCount()).isEqualTo(1);
+        assertThat(daily.getValue().getEmptySowCount()).isEqualTo(2);
+        assertThat(daily.getValue().getAbortionCount()).isEqualTo(2);
+        assertThat(monthly.getValue().getAbortionCount()).isEqualTo(2);
+        assertThat(monthly.getValue().getReserveFirstBreedCount()).isEqualTo(2);
+        assertThat(monthly.getValue().getAvgWeanAgeDays()).isEqualByComparingTo("23");
+        assertThat(monthly.getValue().getFirstParityFarrowSowCount()).isEqualTo(1);
+        assertThat(monthly.getValue().getNormalWeaningSowCount()).isEqualTo(1);
+        assertThat(monthly.getValue().getLactationDaysSum()).isEqualTo(21);
+        assertThat(monthly.getValue().getAvgBirthLitterWeanedPiglets()).isEqualByComparingTo("1");
+        assertThat(annual.getValue().getAvgMarketingWeight()).isEqualByComparingTo("110");
+        assertThat(annual.getValue().getAvgWeanedPerLitter()).isEqualByComparingTo("1");
+    }
+
+    @Test
+    void dailyIndicatorsUsePriorDayValidSamplesAndResolvedGroups() {
+        stubAggregateSkeleton();
+        LocalDate date = LocalDate.of(2025, 2, 1);
+        FarmIndicatorRecord previous = new FarmIndicatorRecord();
+        previous.setEndProductionSowCount(91);
+        previous.setEndFatteningCount(1);
+        when(farmIndicatorRecordMapper.selectEndStockForUpdate(anyString(), eq(date.minusDays(1))))
+            .thenReturn(previous);
+        when(productionIndicatorMapper.endGroupMembers(anyString(), eq(date))).thenReturn(List.of(
+            new GroupMember(1, "fattening", "fattening", date, null),
+            new GroupMember(2, "fattening", "fattening", date.plusDays(1), null)));
+        when(productionIndicatorMapper.individualWeanings(anyString(), eq(date)))
+            .thenReturn(List.of(new IndividualWeaning(1, "fattening", date)));
+        when(productionIndicatorMapper.weanedPigletMeasures(anyString(), any(), any()))
+            .thenReturn(mapOfAll("ageDaysSum", 64, "ageValidCount", 3,
+                "weightSum", new BigDecimal("16"), "weightValidCount", 3));
+        when(aggregateQueryMapper.countDistinctEventInDay(eq("t_farm_pig_farrow"), anyString(), anyString(),
+            anyString(), any(), any())).thenReturn(2);
+        when(aggregateQueryMapper.sumLiveBornInRange(anyString(), any(), any())).thenReturn(21);
+        when(productionIndicatorMapper.countDeathCull(anyString(), any(), any())).thenReturn(2);
+        when(productionIndicatorMapper.countPregnancyLoss(anyString(), any(), any())).thenReturn(1);
+        when(productionIndicatorMapper.feedTotals(anyString(), any(), any()))
+            .thenReturn(mapOfAll("weightKg", new BigDecimal("120"), "organicWeightKg", new BigDecimal("100"), "nonKgCount", 1));
+
+        service.aggregateDay("1001", date);
+
+        var daily = ArgumentCaptor.forClass(FarmIndicatorRecord.class);
+        verify(farmIndicatorRecordMapper).insert(daily.capture());
+        var row = daily.getValue();
+        assertThat(row.getBeginProductionSowCount()).isEqualTo(91);
+        assertThat(row.getBeginFatteningCount()).isEqualTo(1);
+        assertThat(row.getEndFatteningCount()).isEqualTo(1);
+        assertThat(row.getEndPigletCount()).isEqualTo(1);
+        assertThat(row.getNewFatteningCount()).isEqualTo(1);
+        assertThat(row.getAvgLiveBornPerLitter()).isEqualByComparingTo("10.500");
+        assertThat(row.getAvgWeanAgeDays()).isEqualByComparingTo("21.3");
+        assertThat(row.getAvgEntryWeight()).isEqualByComparingTo("5.333");
+        assertThat(row.getFeedWeightKg()).isEqualByComparingTo("120.000");
+        assertThat(row.getOrganicFeedWeightKg()).isEqualByComparingTo("100.000");
+        assertThat(row.getNonKgFeedRecordCount()).isEqualTo(1);
+        assertThat(row.getDeathCullCount()).isEqualTo(2);
+        assertThat(row.getPregnancyLossCount()).isEqualTo(1);
+        verify(farmIndicatorRecordMapper).updateBeginningStock("1001", date.plusDays(1), 0, 1);
     }
 
     private MonthlyProduction newMonth(YearMonth ym) {
@@ -1400,7 +1691,8 @@ class DashboardServiceImplTest {
         when(aggregateQueryMapper.sumIndicatorRange(anyString(), any(), any()))
             .thenReturn(mapOfAll("sumEndNonprodSow", 900, "sumPregLossDays", 263,
                 "sumEndProductionSow", 10000));
-        when(aggregateQueryMapper.countIndicatorDays(anyString(), any(), any())).thenReturn(100);
+        when(aggregateQueryMapper.selectSowDaysInRange(anyString(), any(), any()))
+            .thenReturn(mapOfAll("dayRows", 100));
 
         service.triggerAggregate(LocalDate.of(2026, 9, 13));
 
@@ -1417,10 +1709,10 @@ class DashboardServiceImplTest {
     void testAnnualPsySubtractsPregLoss() {
         stubAggregateSkeleton();
         when(aggregateQueryMapper.sumIndicatorRange(anyString(), any(), any()))
-            .thenReturn(mapOfAll("sumWeanedPiglet", 188, "sumWeaningSow", 16, "sumPregLossDays", 516));
+            .thenReturn(mapOfAll("sumPregLossDays", 516, "sumWeanedPiglet", 188, "sumWeaningSow", 16));
         when(aggregateQueryMapper.selectSowDaysInRange(anyString(), any(), any()))
             .thenReturn(mapOfAll("pregDays", 5016, "sowDays", 5430, "dayRows", 37,
-                "firstDay", LocalDate.of(2026, 8, 8)));
+                "firstDay", LocalDate.of(2026, 8, 8), "lastDay", LocalDate.of(2026, 9, 13)));
 
         service.triggerAggregate(LocalDate.of(2026, 9, 13));
 
@@ -1437,10 +1729,10 @@ class DashboardServiceImplTest {
     void testAnnualPsyNumeratorClampedAtZero() {
         stubAggregateSkeleton();
         when(aggregateQueryMapper.sumIndicatorRange(anyString(), any(), any()))
-            .thenReturn(mapOfAll("sumWeanedPiglet", 188, "sumWeaningSow", 16, "sumPregLossDays", 9999));
+            .thenReturn(mapOfAll("sumPregLossDays", 9999, "sumWeanedPiglet", 188, "sumWeaningSow", 16));
         when(aggregateQueryMapper.selectSowDaysInRange(anyString(), any(), any()))
             .thenReturn(mapOfAll("pregDays", 5016, "sowDays", 5430, "dayRows", 37,
-                "firstDay", LocalDate.of(2026, 8, 8)));
+                "firstDay", LocalDate.of(2026, 8, 8), "lastDay", LocalDate.of(2026, 9, 13)));
 
         service.triggerAggregate(LocalDate.of(2026, 9, 13));
 

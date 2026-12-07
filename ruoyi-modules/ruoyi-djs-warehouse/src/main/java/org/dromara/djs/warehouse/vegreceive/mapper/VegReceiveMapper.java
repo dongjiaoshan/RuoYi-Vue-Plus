@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.Update;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
 import org.dromara.djs.warehouse.vegreceive.domain.VegReceive;
 import org.dromara.djs.warehouse.vegreceive.domain.vo.VegInboundPlotVo;
+import org.dromara.djs.warehouse.vegreceive.domain.vo.VegPurchaseTracePlotVo;
 import org.dromara.djs.warehouse.vegreceive.domain.vo.VegReceiveItemVo;
 
 import java.math.BigDecimal;
@@ -355,6 +356,66 @@ public interface VegReceiveMapper extends BaseMapperPlus<VegReceive, VegReceive>
          LIMIT 1
         """)
     String selectCropName(@Param("cropId") Long cropId);
+
+    /**
+     * 外购产品是否配了可用的「外购追溯码配置」（V7 row101）：产品是支持外购的果蔬产品，
+     * 且至少配了一个仍然有效的果蔬原材料。
+     *
+     * @param productId 外购产品 ID
+     * @return 可用配置条数，0 = mp 不显示「果蔬溯源码」
+     */
+    @Select("""
+        SELECT COUNT(*)
+          FROM t_warehouse_product_outsource_trace t
+          JOIN t_warehouse_product_info o
+                 ON o.id = t.product_id AND o.tenant_id = '1001' AND o.del_flag = '0'
+                AND o.belong_type = 'vegetable' AND o.is_buy_out = 1
+          JOIN t_warehouse_product_info m
+                 ON m.id = t.material_product_id AND m.tenant_id = '1001' AND m.del_flag = '0'
+                AND m.belong_type = 'vegetable' AND m.product_attr = 2
+         WHERE t.tenant_id = '1001'
+           AND t.del_flag = '0'
+           AND t.product_id = #{productId}
+        """)
+    int countPurchaseTraceConfig(@Param("productId") Long productId);
+
+    /**
+     * 外购收货「果蔬溯源码」候选地块（V7 row101 / D-0232）：该产品配置的原材料，近 30 个自然日（含今天）
+     * 有过任一出库流水（{@code inout_type='OT'}）的地块，按地块去重、最近出库的在前。
+     *
+     * <p>三期货（{@code third_phase=1}）没有真实地块，不进候选。已删地块不返回。
+     * 配置 / 产品条件与 {@link #countPurchaseTraceConfig} 一致，写入侧用本查询校验地块，
+     * 因此一次就挡住「非果蔬 / 未开外购 / 未配置」的产品带地块入库。</p>
+     *
+     * @param productId 外购产品 ID
+     * @return 候选地块；无则空 list
+     */
+    @Select("""
+        SELECT f.plot_id       AS plotId,
+               pl.plot_code    AS plotCode,
+               pl.plot_name    AS plotName,
+               MAX(f.flow_date) AS latestOutTime
+          FROM t_warehouse_product_outsource_trace t
+          JOIN t_warehouse_product_info o
+                 ON o.id = t.product_id AND o.tenant_id = '1001' AND o.del_flag = '0'
+                AND o.belong_type = 'vegetable' AND o.is_buy_out = 1
+          JOIN t_warehouse_product_info m
+                 ON m.id = t.material_product_id AND m.tenant_id = '1001' AND m.del_flag = '0'
+                AND m.belong_type = 'vegetable' AND m.product_attr = 2
+          JOIN t_warehouse_stock_flow f
+                 ON f.product_id = m.id AND f.tenant_id = '1001' AND f.del_flag = '0'
+                AND f.inout_type = 'OT' AND f.plot_id IS NOT NULL AND f.third_phase = 0
+                AND f.flow_date >= DATE_SUB(CURDATE(), INTERVAL 29 DAY)
+                AND f.flow_date < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+          JOIN t_plant_plot_info pl
+                 ON pl.id = f.plot_id AND pl.tenant_id = '1001' AND pl.del_flag = '0'
+         WHERE t.tenant_id = '1001'
+           AND t.del_flag = '0'
+           AND t.product_id = #{productId}
+         GROUP BY f.plot_id, pl.plot_code, pl.plot_name
+         ORDER BY latestOutTime DESC, pl.plot_code
+        """)
+    List<VegPurchaseTracePlotVo> selectPurchaseTracePlots(@Param("productId") Long productId);
 
     /**
      * 按 {@code plot_id} + {@code location_id} 原子增加蔬菜库存（自产果蔬入库 UPSERT 的 UPDATE 分支）。

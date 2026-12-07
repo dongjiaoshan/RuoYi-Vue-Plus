@@ -78,4 +78,15 @@ public class InoutStatQuery implements Serializable {
      * 出库去向多选（djs_stock_out_dest；仅出库统计使用）。
      */
     private List<String> stockOutDests;
+
+    /**
+     * 出库门店 ID（单选，空 = 不限；仅出库统计使用，前端按 string 传）。
+     *
+     * <p>过滤走的是列表「出库门店」列同一条关联（出库流水 → 需求 → 门店），所以筛出来的每一行
+     * 门店列都是这家店；没有门店关联、门店列显示「-」的流水不在结果里。</p>
+     *
+     * <p>与明细参数 {@link InoutStatDetailQuery#getStoreId()} 是两回事：那个是被点击汇总行的分组键
+     * （空 = 只看无门店那一桶），这个是列表的筛选条件。</p>
+     */
+    private Long outStoreId;
 }

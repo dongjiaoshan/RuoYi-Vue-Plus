@@ -47,7 +47,7 @@ public class ProductProductionController extends BaseController {
      * 列表（产品维度聚合：生产日期 + 产品分组，概览主列表）。
      *
      * <p>主列表只展示概览 5 列（生产日期 / 产品名称 / 产品品类 / 生产量 / 件数）；逐件明细经
-     * 「查看」下钻 {@link #items}。</p>
+     * 「查看」下钻 {@link #items}。传需求门店 {@code storeId} 时各量只算该门店（D-0230），导出同口径。</p>
      */
     @SaCheckPermission("djs:warehouse:production:list")
     @GetMapping("/list")

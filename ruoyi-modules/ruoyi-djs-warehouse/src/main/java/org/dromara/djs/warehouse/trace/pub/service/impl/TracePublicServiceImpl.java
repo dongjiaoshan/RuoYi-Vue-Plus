@@ -78,6 +78,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -747,7 +748,13 @@ public class TracePublicServiceImpl
             : resolveHarvestInboundTime(pack.getMaterialId(), code.getPlotId(), packTime);
         // 仓库种植记录（当次种植日 / 采摘兜底时间源）：农事过滤与时间轴种植节点共用同一条，两处口径不分叉
         LocalDate batchDate = resolveBatchDate(code, harvestInbound, packTime);
-        PlantingRecord planting = findPlantingRecord(code.getPlotId(), code.getProductId(), batchDate);
+        // 外购批次（没有采摘入库、原材料在本地块是外购进来的）：地块上最近那条种植记录可能是别的菜，
+        // 种植记录限定在「外购追溯码配置」原料对应的作物里；其余追溯码拿到空 list，查询条件不变。
+        List<Long> sourceCropIds = harvestInbound == null
+            ? findOutsourceSourceCropIds(pack, code.getPlotId(), packTime)
+            : List.of();
+        PlantingRecord planting =
+            findPlantingRecord(code.getPlotId(), code.getProductId(), batchDate, sourceCropIds);
 
         // 地块 + 片区
         if (code.getPlotId() != null) {
@@ -1066,30 +1073,45 @@ public class TracePublicServiceImpl
     }
 
     /**
+     * 外购批次的来源作物（V7 row101）；缺生产记录 / 原材料 / 地块时无从认定，返空 list。
+     */
+    private List<Long> findOutsourceSourceCropIds(ProductProduction pack, Long plotId, Date packTime) {
+        if (pack == null || pack.getMaterialId() == null || plotId == null) {
+            return List.of();
+        }
+        return plantingRecordMapper.selectOutsourceSourceCropIds(pack.getMaterialId(), plotId, packTime);
+    }
+
+    /**
      * 仓库种植记录（本批那一茬）。有日期锚点时：先取该地块 harvest_date ≤ 锚点的最近一条（已采过的那一茬；
      * 打包前下一茬已种下、或本茬 plant_date 为空都不会认错），没有再取 plant_date ≤ 锚点的最近一茬；
      * 无锚点时退化为该地块 harvest_date 最近一条。
      * 每一步都先按 plot_id + product_id；exact 命中不到（种植记录 product_id 常为 NULL、与追溯码 product_id 对不上）
      * 则退化为仅按 plot_id——否则果蔬追溯的种植/采摘节点会因 join key 对不上被整体跳过（row74）。
+     * {@code sourceCropIds} 非空（外购批次）时，以上每一步都只在这些作物的种植记录里取；取不到返 null。
      */
-    private PlantingRecord findPlantingRecord(Long plotId, Long productId, LocalDate batchDate) {
+    private PlantingRecord findPlantingRecord(Long plotId, Long productId, LocalDate batchDate,
+                                              List<Long> sourceCropIds) {
         if (plotId == null) {
             return null;
         }
+        Consumer<LambdaQueryWrapper<PlantingRecord>> crops =
+            q -> q.in(!sourceCropIds.isEmpty(), PlantingRecord::getCropId, sourceCropIds);
         if (batchDate == null) {
-            return selectPlanting(plotId, productId, q -> q.orderByDesc(PlantingRecord::getHarvestDate));
+            return selectPlanting(plotId, productId,
+                crops.andThen(q -> q.orderByDesc(PlantingRecord::getHarvestDate)));
         }
-        PlantingRecord harvested = selectPlanting(plotId, productId,
-            q -> q.le(PlantingRecord::getHarvestDate, batchDate).orderByDesc(PlantingRecord::getHarvestDate));
+        PlantingRecord harvested = selectPlanting(plotId, productId, crops.andThen(
+            q -> q.le(PlantingRecord::getHarvestDate, batchDate).orderByDesc(PlantingRecord::getHarvestDate)));
         if (harvested != null) {
             return harvested;
         }
-        return selectPlanting(plotId, productId,
-            q -> q.le(PlantingRecord::getPlantDate, batchDate).orderByDesc(PlantingRecord::getPlantDate));
+        return selectPlanting(plotId, productId, crops.andThen(
+            q -> q.le(PlantingRecord::getPlantDate, batchDate).orderByDesc(PlantingRecord::getPlantDate)));
     }
 
     private PlantingRecord selectPlanting(Long plotId, Long productId,
-                                          java.util.function.Consumer<LambdaQueryWrapper<PlantingRecord>> condition) {
+                                          Consumer<LambdaQueryWrapper<PlantingRecord>> condition) {
         if (productId != null) {
             PlantingRecord exact = plantingRecordMapper.selectOne(
                 plantingRecordQuery(plotId, condition).eq(PlantingRecord::getProductId, productId));
@@ -1101,7 +1123,7 @@ public class TracePublicServiceImpl
     }
 
     private LambdaQueryWrapper<PlantingRecord> plantingRecordQuery(Long plotId,
-                                                                  java.util.function.Consumer<LambdaQueryWrapper<PlantingRecord>> condition) {
+                                                                  Consumer<LambdaQueryWrapper<PlantingRecord>> condition) {
         LambdaQueryWrapper<PlantingRecord> query = new LambdaQueryWrapper<PlantingRecord>()
             .eq(PlantingRecord::getPlotId, plotId);
         condition.accept(query);

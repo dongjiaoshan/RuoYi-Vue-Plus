@@ -3,6 +3,7 @@ package org.dromara.djs.warehouse.vegreceive.service;
 import org.dromara.djs.warehouse.vegreceive.domain.bo.VegInboundBo;
 import org.dromara.djs.warehouse.vegreceive.domain.bo.VegPurchaseBo;
 import org.dromara.djs.warehouse.vegreceive.domain.vo.VegInboundPlotVo;
+import org.dromara.djs.warehouse.vegreceive.domain.vo.VegPurchaseTraceVo;
 import org.dromara.djs.warehouse.vegreceive.domain.vo.VegReceiveItemVo;
 
 import java.util.List;
@@ -10,8 +11,8 @@ import java.util.List;
 /**
  * 果蔬月台收货 Service（FIX-WMS-VEGRECEIVE-001）。
  *
- * <p>对接 mp {@code miniapp/src/api/warehouse/vegReceive.ts} 5 端点：自产 / 外购待收货列表 +
- * 果蔬间按地块入库行 + 自产入库提交 + 外购收货入库提交。</p>
+ * <p>对接 mp {@code miniapp/src/api/warehouse/vegReceive.ts}：自产 / 外购待收货列表 +
+ * 果蔬间按地块入库行 + 自产入库提交 + 外购收货入库提交 + 外购溯源码候选地块。</p>
  *
  * <h3>两类入库的库存维度差异</h3>
  * <ul>
@@ -21,7 +22,8 @@ import java.util.List;
  *   <li>外购（{@code receiveType=2}）：自产食材原料 SKU（{@code product_type=1 且 product_attr=2 且
  *       is_buy_out=1}，<b>不是</b> {@code product_type=2}，口径见 {@code VegReceiveMapper.selectPurchasedPending}
  *       与 {@code VegReceiveServiceImpl#requirePurchaseProduct}），
- *       按 {@code productId} 维度入库，复用 {@code LocationStockMapper.addByProductLocation}。</li>
+ *       按 {@code productId} 维度入库，复用 {@code LocationStockMapper.addByProductLocation}；
+ *       选了果蔬溯源码（地块）时进 {@code (库位, 产品, 地块)} 的库存篮。</li>
  * </ul>
  *
  * @author djs
@@ -81,6 +83,14 @@ public interface IVegReceiveService {
      * @return 新建收货记录 ID
      */
     Long purchase(VegPurchaseBo bo);
+
+    /**
+     * 外购收货「果蔬溯源码」候选地块（V7 row101）。
+     *
+     * @param productId 外购产品 ID（须支持外购，否则抛业务异常）
+     * @return {@code enabled=false} 表示没配追溯码配置（{@code plots} 为空）；否则返回候选地块（可能为空）
+     */
+    VegPurchaseTraceVo getPurchaseTracePlots(Long productId);
 
     /**
      * 今日白条出库的猪只耳号候选（V6 row132，外购猪肉产品录入时选耳号用）。

@@ -54,6 +54,24 @@ class ProductProductionMapperSqlContractTest {
     }
 
     @Test
+    @DisplayName("V7-R99/D-0230：需求门店筛选先过滤生产记录与明日需求，再分组")
+    void demandStoreFilterNarrowsBothProductionAndDemandBeforeGrouping() throws Exception {
+        String sql = productionGroupSql();
+
+        // 生产记录按生产记录自身的门店过滤，写在 WHERE（分组之前），不是 HAVING
+        String productionFilter = "<if test='storeid != null'> and pp.store_id = #{storeid} </if>";
+        assertThat(sql).contains(productionFilter);
+        assertThat(sql.indexOf(productionFilter))
+            .isLessThan(sql.indexOf("group by pp.product_id, date(pp.produce_date)"));
+        // 明日需求量只取该门店：过滤必须落在需求子查询内部、按产品日期汇总之前
+        String demandFilter = "<if test='storeid != null'> and store_id = #{storeid} </if>";
+        assertThat(sql).contains(demandFilter);
+        assertThat(sql.indexOf(demandFilter))
+            .isGreaterThan(sql.indexOf("from t_warehouse_demand_manage"))
+            .isLessThan(sql.indexOf("group by tenant_id, product_id, date(demand_date)"));
+    }
+
+    @Test
     @DisplayName("row204/D-0048：到店量聚合只按 demand_id + is_delivery_check 收敛，不得掺 deliver_dest")
     void arrivedQuantityHasNoDeliverDestFilter() throws Exception {
         String sql = arrivedQuantitySql();
@@ -109,7 +127,8 @@ class ProductProductionMapperSqlContractTest {
             Integer.class,
             Date.class,
             Date.class,
-            Integer.class
+            Integer.class,
+            Long.class
         );
         Select select = method.getAnnotation(Select.class);
         assertThat(select).isNotNull();

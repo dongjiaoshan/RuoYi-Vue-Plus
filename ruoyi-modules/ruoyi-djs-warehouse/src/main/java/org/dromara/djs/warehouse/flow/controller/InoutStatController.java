@@ -100,7 +100,7 @@ public class InoutStatController extends BaseController {
     /**
      * 出库统计分页（甲方 row167 第 4 点）。
      *
-     * @param query     筛选：日期区间 / 产品名称模糊 / 出库去向多选 / 产品类型多选
+     * @param query     筛选：日期区间 / 产品名称模糊 / 出库去向多选 / 出库门店单选 / 产品类型多选
      * @param pageQuery 分页参数
      */
     @SaCheckPermission("djs:warehouse:inoutStat:list")
