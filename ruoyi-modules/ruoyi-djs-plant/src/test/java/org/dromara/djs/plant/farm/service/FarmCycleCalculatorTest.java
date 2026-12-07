@@ -227,6 +227,25 @@ class FarmCycleCalculatorTest {
         assertThat(cycles.getLast().records()).extracting(FarmRecords::getId).containsExactly(42L);
     }
 
+    @Test
+    void legacyRotationSubmittedBeforeHarvestEndedNeverClosesSameDayCycle() {
+        var first = detail(1, 10, 1);
+        first.setRotatedAt(day(10).atTime(9, 0));
+        var second = detail(2, 10, 11);
+        second.setEndHarvestdate(day(20));
+        second.setRotatedAt(day(10).atTime(9, 0).plusSeconds(30));
+        var rotation = record(40, "rotation", 10, 10L, null);
+        rotation.setCreateTime(createdOn(10));
+        var duplicate = record(41, "rotation", 11, 10L, null);
+        duplicate.setCreateTime(new Date(createdOn(10).getTime() + 30_000));
+
+        var cycles = FarmCycleCalculator.calculate(List.of(first, second), List.of(rotation, duplicate,
+            record(42, "tillage_break", 11, null, null), record(43, "weed", 15, 10L, null)));
+
+        assertThat(cycles).extracting(Cycle::endDate).containsExactly(day(10), null);
+        assertThat(cycles.getLast().records()).extracting(FarmRecords::getId).containsExactly(43L, 42L);
+    }
+
     private Date createdOn(int date) {
         return Date.from(day(date).atTime(9, 0).atZone(ZoneId.of("Asia/Shanghai")).toInstant());
     }

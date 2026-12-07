@@ -109,9 +109,16 @@ public final class FarmCycleCalculator {
                 && row.getFarmDate().equals(cycle.close.getFarmDate()))) {
                 bindLegacyRotation(row, cycles.stream().filter(cycle -> cycle.close == null
                     && cycle.detail.getRotatedAt() != null && cycle.occupiedOn.equals(row.getFarmDate())
-                    && cycle.acceptsCrop(row)).findFirst());
+                    && cycle.acceptsCrop(row) && !submittedBeforeHarvestEnd(cycle, row)).findFirst());
             }
         }
+    }
+
+    /** 采完才能退茬：提交日早于采完日的单不是这一茬的。 */
+    private static boolean submittedBeforeHarvestEnd(CycleBuilder cycle, FarmRecords row) {
+        LocalDate harvestEnd = cycle.detail.getEndHarvestdate();
+        return harvestEnd != null && row.getCreateTime() != null
+            && row.getCreateTime().toInstant().atZone(FARM_TIME_ZONE).toLocalDate().isBefore(harvestEnd);
     }
 
     private static boolean bindClosestRotation(FarmRecords row, List<CycleBuilder> cycles) {
