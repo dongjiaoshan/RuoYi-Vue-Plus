@@ -43,6 +43,7 @@ import java.sql.PreparedStatement;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -618,6 +619,29 @@ class ProductionIndicatorsMysqlTest {
         assertThat(second.getEndPigletCount()).as("养殖 11 无断奶日、无断奶明细的哺乳仔猪仍在栏").isEqualTo(1);
         assertThat(second.getEndFatteningCount()).as("养殖 13 第二批后两头").isEqualTo(2);
         assertThat(second.getNewFatteningCount()).as("养殖 15 第二批当天只进一头").isEqualTo(1);
+    }
+
+    @Test
+    void weanToMateIntervalCountsOnlyTheFirstMatingAfterEachWeaning() throws Exception {
+        execute("INSERT INTO t_farm_pig_weaning (id,pig_id,farrow_id,weaning_date,weaned_count) VALUES "
+            + "(1,11,10,'2024-12-28 09:00:00',8),(2,12,10,'2025-01-02 09:00:00',8),(3,13,10,'2024-10-01 09:00:00',8)");
+        execute("INSERT INTO t_farm_pig_breeding (id,pig_id,breeding_date) VALUES "
+            // 11：断奶后第 5 天配种，返情后 1 月再配——再配不算断配间隔
+            + "(1,11,'2025-01-02 10:00:00'),(2,11,'2025-01-25 10:00:00'),"
+            // 12：断奶后第 8 天才配种；同一天录了两条只算一条
+            + "(3,12,'2025-01-10 10:00:00'),(4,12,'2025-01-10 10:00:00'),"
+            // 13：超过 60 天，剔除；14：没有断奶记录
+            + "(5,13,'2025-01-15 10:00:00'),(6,14,'2025-01-15 10:00:00')");
+
+        Map<String, Object> january = session.getMapper(AggregateQueryMapper.class).sumWeanMateIntervalRange(TENANT,
+            JAN.atDay(1).atStartOfDay(), FEB.atDay(1).atStartOfDay());
+        assertThat(((Number) january.get("totalDays")).intValue()).isEqualTo(5 + 8);
+        assertThat(((Number) january.get("totalCount")).intValue()).isEqualTo(2);
+        assertThat(((Number) january.get("overSevenCount")).intValue()).isEqualTo(1);
+        // 区间只含再配的那天：首配在区间外也不能把再配当成首配
+        Map<String, Object> remating = session.getMapper(AggregateQueryMapper.class).sumWeanMateIntervalRange(TENANT,
+            JAN.atDay(25).atStartOfDay(), JAN.atDay(26).atStartOfDay());
+        assertThat(((Number) remating.get("totalCount")).intValue()).isZero();
     }
 
     @Test

@@ -19,7 +19,8 @@ import java.util.regex.Pattern;
  *   <li>猪肉需求量：kg 单直接计；按份等计件单用产品名或规格里的单份重量（g、kg、斤）折 kg，
  *       解析不出的计入「未折算份数」。</li>
  *   <li>果蔬需求份数不含 kg 单（与果蔬需求满足率一致）；品类数按产品去重，含 kg 单。</li>
- *   <li>其他产品：白条、猪肉、果蔬以外的产品，计件单位与 kg 单分开合计。</li>
+ *   <li>果蔬原材料品类数：果蔬需求产品对应的原材料去重，没配原材料的按产品自身计（D-0245）。</li>
+ *   <li>其他产品：白条、猪肉、果蔬以外的产品，计件单位与 kg 单分开合计，品类数按产品去重（D-0245）。</li>
  * </ul>
  */
 public final class DemandMetrics {
@@ -31,6 +32,8 @@ public final class DemandMetrics {
 
     private BigDecimal vegPortions = BigDecimal.ZERO;
     private final Set<Long> vegProducts = new HashSet<>();
+    private final Set<Long> vegMaterials = new HashSet<>();
+    private final Set<Long> otherProducts = new HashSet<>();
     private BigDecimal whiteBarSides = BigDecimal.ZERO;
     private BigDecimal porkKg = BigDecimal.ZERO;
     private BigDecimal porkUnconverted = BigDecimal.ZERO;
@@ -43,6 +46,7 @@ public final class DemandMetrics {
         switch (line.belongType() == null ? "" : line.belongType()) {
             case "vegetable" -> {
                 vegProducts.add(line.productId());
+                vegMaterials.add(line.materialId() == null ? line.productId() : line.materialId());
                 if (!kg) {
                     vegPortions = vegPortions.add(quantity);
                 }
@@ -62,6 +66,7 @@ public final class DemandMetrics {
                 }
             }
             default -> {
+                otherProducts.add(line.productId());
                 if (kg) {
                     otherKg = otherKg.add(quantity);
                 } else {
@@ -75,6 +80,8 @@ public final class DemandMetrics {
     public void putInto(Map<String, Object> values) {
         values.put("x.vegDemandPortions", vegPortions);
         values.put("x.vegDemandSkuCount", vegProducts.size());
+        values.put("x.vegDemandMaterialCount", vegMaterials.size());
+        values.put("x.otherDemandSkuCount", otherProducts.size());
         values.put("x.whiteBarDemandSides", whiteBarSides);
         values.put("x.porkDemandKg", porkKg.setScale(3, RoundingMode.HALF_UP));
         values.put("x.porkDemandUnconverted", porkUnconverted);

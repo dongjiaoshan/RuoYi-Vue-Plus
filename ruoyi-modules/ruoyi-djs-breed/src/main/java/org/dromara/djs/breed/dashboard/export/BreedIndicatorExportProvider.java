@@ -7,6 +7,7 @@ import org.dromara.djs.breed.dashboard.domain.StockStructureBuckets;
 import org.dromara.djs.breed.dashboard.domain.StockStructureBuckets.Dimension;
 import org.dromara.djs.breed.dashboard.domain.vo.FarmIndicatorRecordVo;
 import org.dromara.djs.breed.dashboard.domain.vo.MonthlyProductionStatVo;
+import org.dromara.djs.breed.dashboard.mapper.AggregateQueryMapper;
 import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper;
 import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper.StructureDayRow;
 import org.dromara.djs.breed.dashboard.service.IDashboardService;
@@ -45,6 +46,7 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
 
     private final IDashboardService dashboardService;
     private final StockStructureMapper stockStructureMapper;
+    private final AggregateQueryMapper aggregateMapper;
     private final IAgeBucketingService ageBucketing;
 
     @Override
@@ -114,6 +116,8 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
                 values.put("x.returnEmptyAbortion", yearReturnEmptyAbortion(period));
             } else if (query.granularity() == ExportGranularity.MONTH) {
                 values.put("x.returnEmptyAbortion", sum(values, "returnHeatCount", "emptySowCount", "abortionCount"));
+                values.put("x.weanBreedOverSeven", aggregateMapper.sumWeanMateIntervalRange(currentTenant(),
+                    period.start().atStartOfDay(), period.end().plusDays(1).atStartOfDay()).get("overSevenCount"));
             }
             addExtras(values, days.subMap(period.start(), true, period.end(), true), structure.floorEntry(period.end()),
                 period, query.granularity() == ExportGranularity.DAY);

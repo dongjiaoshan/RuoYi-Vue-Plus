@@ -19,7 +19,11 @@ class DemandMetricsTest {
     private static final LocalDate DAY = LocalDate.of(2026, 11, 20);
 
     private static DemandLine line(String belong, long product, String name, String spec, String unit, String qty) {
-        return new DemandLine(DAY, 1L, belong, product, name, spec, unit, new BigDecimal(qty));
+        return line(belong, product, name, spec, null, unit, qty);
+    }
+
+    private static DemandLine line(String belong, long product, String name, String spec, Long material, String unit, String qty) {
+        return new DemandLine(DAY, 1L, belong, product, name, spec, material, unit, new BigDecimal(qty));
     }
 
     @ParameterizedTest
@@ -58,5 +62,21 @@ class DemandMetricsTest {
         assertThat((BigDecimal) values.get("x.porkDemandUnconverted")).isEqualByComparingTo("2");
         assertThat((BigDecimal) values.get("x.otherDemandPieces")).isEqualByComparingTo("30");
         assertThat((BigDecimal) values.get("x.otherDemandKg")).isEqualByComparingTo("2");
+    }
+
+    @Test
+    void countsRawMaterialsAndOtherProductsOnce() {
+        var metrics = new DemandMetrics();
+        metrics.add(line("vegetable", 1, "有机松花菜400g", null, 100L, "份", "3"));
+        metrics.add(line("vegetable", 2, "有机松花菜800g", null, 100L, "份", "1"));
+        metrics.add(line("vegetable", 3, "没配原材料的菜", null, null, "份", "1"));
+        metrics.add(line("egg", 8, "土鸡蛋", null, 200L, "枚", "30"));
+        metrics.add(line("egg", 8, "土鸡蛋", null, 200L, "枚", "10"));
+        metrics.add(line("other", 9, "蜂蜜", null, null, "公斤", "2"));
+        Map<String, Object> values = new HashMap<>();
+        metrics.putInto(values);
+
+        assertThat(values).containsEntry("x.vegDemandSkuCount", 3).containsEntry("x.vegDemandMaterialCount", 2)
+            .containsEntry("x.otherDemandSkuCount", 2);
     }
 }

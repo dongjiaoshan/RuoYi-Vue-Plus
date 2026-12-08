@@ -14,7 +14,7 @@ import org.dromara.djs.common.store.domain.Store;
 import org.dromara.djs.store.stat.domain.StoreIndicatorPeriod;
 import org.dromara.djs.store.stat.domain.StoreProductionIndicatorVo;
 import org.dromara.djs.store.stat.mapper.StoreExportMapper;
-import org.dromara.djs.store.stat.mapper.StoreExportMapper.StoreDayDemand;
+import org.dromara.djs.store.stat.mapper.StoreExportMapper.ProductDemand;
 import org.dromara.djs.store.stat.mapper.StoreExportMapper.StoreProduct;
 import org.dromara.djs.store.stat.service.StoreProductionIndicatorService;
 import org.dromara.djs.warehouse.stat.export.DemandMetrics;
@@ -23,6 +23,7 @@ import org.dromara.djs.warehouse.stat.mapper.WarehouseExportMapper.DemandLine;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -42,6 +43,7 @@ import java.util.Set;
 public class StoreIndicatorExportProvider implements IndicatorExportProvider {
 
     private static final String DEFAULT_TENANT = "1001";
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final StoreProductionIndicatorService indicatorService;
     private final ExportStoreScope storeScope;
@@ -82,8 +84,10 @@ public class StoreIndicatorExportProvider implements IndicatorExportProvider {
         String tenant = currentTenant();
         List<DemandLine> demand = demandMapper.selectDemandLines(tenant, start, end);
         List<StoreProduct> received = exportMapper.selectVegReceivedProducts(tenant, start, end);
-        boolean monthly = query.granularity() == ExportGranularity.MONTH;
-        List<StoreDayDemand> fulfillment = monthly ? exportMapper.selectVegDemandFulfillment(tenant, start, end) : List.of();
+        // 今天及以后的需求还没发完货，只算到昨天。
+        LocalDate yesterday = LocalDate.now(ZONE).minusDays(1);
+        List<ProductDemand> fulfillment = query.granularity() == ExportGranularity.YEAR ? List.of()
+            : exportMapper.selectDemandFulfillment(tenant, start, end.isAfter(yesterday) ? yesterday : end);
 
         List<IndicatorExportRow> rows = new ArrayList<>();
         for (Period p : periods) {
@@ -97,10 +101,8 @@ public class StoreIndicatorExportProvider implements IndicatorExportProvider {
                 received.stream().filter(row -> Objects.equals(row.storeId(), store.getId()) && within(row.day(), p))
                     .forEach(row -> products.add(row.productId()));
                 values.put("x.vegReceivedSkuCount", products.size());
-                if (monthly) {
-                    values.put("x.vegDemandFulfillmentRate", StoreDemandFulfillment.averageRate(fulfillment.stream()
-                        .filter(day -> Objects.equals(day.storeId(), store.getId()) && within(day.day(), p)).toList()));
-                }
+                values.put("x.demandFulfillmentRate", StoreDemandFulfillment.rate(fulfillment.stream()
+                    .filter(row -> Objects.equals(row.storeId(), store.getId()) && within(row.day(), p)).toList()));
                 rows.add(new IndicatorExportRow(p.label(), store.getStoreName(), values));
             }
         }
@@ -113,7 +115,7 @@ public class StoreIndicatorExportProvider implements IndicatorExportProvider {
             "白条分割损耗按到店当天的盘点计算：到店当天没有盘点的日子分割品记为 0、整片白条计为损耗，损耗率会明显偏高。",
             "需求单未点「确认收货」的白条不计入到店重量。",
             "猪肉退回率中，门店退回仓库的「2斤装猪肉」占大头，请结合实际核对。",
-            "果蔬产品需求满足率按需求日对齐当天的发货，打包扣量后没有发货记录的需求这一天实发计为 0；月值是当月有需求的各天满足率的平均。");
+            "需求满足率包含全部需求产品（果蔬、猪肉、白条、蛋等），按需求日对齐当天的发货，当天没有发货记录的产品计为 0；门店日值是各产品满足率的平均，月值是有需求的各天的平均，只算到昨天。");
     }
 
 

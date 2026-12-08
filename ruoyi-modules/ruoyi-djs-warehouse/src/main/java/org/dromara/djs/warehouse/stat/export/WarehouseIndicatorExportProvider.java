@@ -21,6 +21,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,6 +42,7 @@ import java.util.TreeMap;
 public class WarehouseIndicatorExportProvider implements IndicatorExportProvider {
 
     private static final String DEFAULT_TENANT = "1001";
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final IWarehouseStatService statService;
     private final WarehouseExportMapper exportMapper;
@@ -75,6 +77,8 @@ public class WarehouseIndicatorExportProvider implements IndicatorExportProvider
         String tenant = currentTenant();
         List<DemandLine> demand = exportMapper.selectDemandLines(tenant, start, end);
         List<DayProduct> produced = exportMapper.selectProducedVegProducts(tenant, start, end);
+        PigBacklog backlog = new PigBacklog(exportMapper.selectPigDates(tenant), exportMapper.selectBarSideDates(tenant));
+        LocalDate yesterday = LocalDate.now(ZONE).minusDays(1);
 
         List<IndicatorExportRow> rows = new ArrayList<>();
         for (Period period : periods) {
@@ -90,6 +94,10 @@ public class WarehouseIndicatorExportProvider implements IndicatorExportProvider
             produced.stream().filter(row -> within(row.day(), period)).forEach(row -> products.add(row.productId()));
             values.put("x.producedSkuCount", products.size());
             putRawMaterial(values, days.subMap(period.start(), true, period.end(), true));
+            // 积压类取期末那天，没过完的期取昨天（与日表同步到昨天）。
+            if (!period.start().isAfter(yesterday)) {
+                backlog.putInto(values, period.end().isAfter(yesterday) ? yesterday : period.end());
+            }
             if (query.granularity() == ExportGranularity.DAY) {
                 putDailyRates(values, days.get(period.start()));
             }
@@ -102,6 +110,8 @@ public class WarehouseIndicatorExportProvider implements IndicatorExportProvider
     public List<String> dataNotes(IndicatorExportQuery query) {
         return List.of(
             "冻库盘点差异率、冻库盘点损耗率暂不统计（核对表第 39、40 行）。",
+            "待接收、待处理完成、超期未分割按单据日期还原每天收工时的数，取决于现场有没有及时点接收、处理完成、分割：没点完成的会一直累积。",
+            "分割损耗在白条点「分割完成」时才产生；没点完成的白条，产出之外的重量还没算成损耗，分割率会偏低。",
             "果蔬需求满足率按需求日对齐当天的发货；打包扣量后没有发货记录的需求，这一天的实发计为 0。",
             "果蔬打包规格合格率按「不低于标准重、最多超 3%」判定，实际打包普遍超重，所以合格率偏低。",
             "按份下单的猪肉按产品名或规格里的单份重量折算 kg，解析不出单份重量的计入「猪肉需求未折算份数」。");

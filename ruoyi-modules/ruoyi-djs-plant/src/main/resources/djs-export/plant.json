@@ -662,6 +662,17 @@
    "caliber": "年采摘绩效总额（月结）÷ 年末全部班组在册成员数；日、月已改为采摘称重 × 绩效单价（D-0240），年值是否跟着改待甲方确认（D-0241）"
   },
   {
+   "name": "采摘绩效总额",
+   "unit": "元",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.pickPerformanceAmount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "Σ（当日采摘称重 × 作物绩效单价 × 绩效百分比），与人均采摘绩效同一来源（D-0245）"
+  },
+  {
    "name": "计划量",
    "unit": "kg",
    "row": null,
