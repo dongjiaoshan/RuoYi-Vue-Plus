@@ -23,6 +23,9 @@ import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.crop.service.ICropProductService;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
 import org.dromara.djs.plant.plan.mapper.PlantDetailsMapper;
+import org.dromara.djs.plant.team.constant.PlantTeamConstants;
+import org.dromara.djs.plant.team.domain.query.PlantWorkTeamQuery;
+import org.dromara.djs.plant.team.service.IPlantWorkTeamService;
 import org.dromara.djs.warehouse.flow.constant.StockFlowTypes;
 import org.dromara.djs.warehouse.flow.domain.StockFlow;
 import org.dromara.djs.warehouse.flow.mapper.StockFlowMapper;
@@ -227,6 +230,8 @@ public class VegetableHandleServiceImpl
     private final IPlantActivityService plantActivityService;
     /** 作物产品配置 service（V6 row16-18：一个作物多个产品，采摘 / 处理按所选产品记账）。 */
     private final ICropProductService cropProductService;
+    /** 班组 service：采摘活动录入校验所选班组存在且启用（与后台果蔬入库同规则）。 */
+    private final IPlantWorkTeamService teamService;
 
     /**
      * 作物图 L2 兜底分类键（作物无 belong_type，统一走"蔬菜默认图"）。
@@ -248,7 +253,8 @@ public class VegetableHandleServiceImpl
                                       ProductInfoMapper productInfoMapper,
                                       ILossFlowService lossFlowService,
                                       IPlantActivityService plantActivityService,
-                                      ICropProductService cropProductService) {
+                                      ICropProductService cropProductService,
+                                      IPlantWorkTeamService teamService) {
         super(baseMapper);
         this.handleRecordMapper = handleRecordMapper;
         this.handleRecordTeamMapper = handleRecordTeamMapper;
@@ -265,6 +271,7 @@ public class VegetableHandleServiceImpl
         this.lossFlowService = lossFlowService;
         this.plantActivityService = plantActivityService;
         this.cropProductService = cropProductService;
+        this.teamService = teamService;
     }
 
     /**
@@ -1232,8 +1239,19 @@ public class VegetableHandleServiceImpl
         if (percent != null && (percent < 0 || percent > 100)) {
             throw new ServiceException("绩效百分比须在 0 到 100 之间");
         }
-        if (!useBatchHarvestTeams && (bo.getTeamIds() == null || bo.getTeamIds().isEmpty())) {
-            throw new ServiceException("请选择采摘班组");
+        List<Long> teamIds = bo.getTeamIds() == null ? List.of()
+            : new ArrayList<>(new LinkedHashSet<>(bo.getTeamIds().stream().filter(Objects::nonNull).toList()));
+        if (!useBatchHarvestTeams) {
+            if (teamIds.isEmpty()) {
+                throw new ServiceException("请选择采摘班组");
+            }
+            PlantWorkTeamQuery teamQuery = new PlantWorkTeamQuery();
+            teamQuery.setTeamStatus(PlantTeamConstants.TEAM_STATUS_ACTIVE);
+            Set<Long> activeTeams = teamService.queryList(teamQuery).stream()
+                .map(team -> team.getId()).collect(Collectors.toSet());
+            if (!activeTeams.containsAll(teamIds)) {
+                throw new ServiceException("采摘班组不存在或已停用，请刷新后重新选择");
+            }
         }
         ScaleReading reading = ScaleReading.of(bo.getGrossWeight(), bo.getTareWeight(), weight);
         Long productId = bo.getProductId() == null
@@ -1255,7 +1273,7 @@ public class VegetableHandleServiceImpl
         plantBo.setRecorderId(recorder);
         plantBo.setProductId(productId);
         plantBo.setPerfPercent(percent);
-        plantBo.setTeamIds(bo.getTeamIds());
+        plantBo.setTeamIds(teamIds);
         Long activityId = plantActivityService.recordPickActivity(plantBo);
 
         if (!sale) {

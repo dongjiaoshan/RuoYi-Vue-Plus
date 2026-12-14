@@ -166,7 +166,7 @@ class PickActivityWorkbenchMysqlTest {
             session.getMapper(HandleRecordTeamMapper.class), session.getMapper(PlantingRecordMapper.class),
             session.getMapper(StockFlowMapper.class), locations, codes, images, cropMapper, mock(FeedLogMapper.class),
             detailsMapper, session.getMapper(LocationStockMapper.class), products, mock(ILossFlowService.class),
-            plant, cropProducts), tx);
+            plant, cropProducts, teamService), tx);
         workbench = new VegInoutWorkbenchService(warehouse, mock(IVegOutService.class), teamService, locations,
             session.getMapper(VegInoutWorkbenchMapper.class), mock(DictService.class), cropProducts, images);
         mvc = MockMvcBuilders.standaloneSetup(new VegInoutWorkbenchController(workbench, mock(VegOutFinishService.class))).build();

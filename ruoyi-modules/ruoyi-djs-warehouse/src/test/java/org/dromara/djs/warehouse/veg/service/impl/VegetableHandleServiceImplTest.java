@@ -108,6 +108,8 @@ class VegetableHandleServiceImplTest {
     private org.dromara.djs.plant.activity.service.IPlantActivityService plantActivityService;
     @Mock
     private org.dromara.djs.plant.crop.service.ICropProductService cropProductService;
+    @Mock
+    private org.dromara.djs.plant.team.service.IPlantWorkTeamService teamService;
 
     private VegetableHandleServiceImpl service;
 
@@ -121,7 +123,7 @@ class VegetableHandleServiceImplTest {
             handleMapper, recordMapper, recordTeamMapper, plantingRecordMapper, stockFlowMapper,
             locationInfoMapper, bizCodeGenerator, imageUrlResolver, cropInfoMapper, feedLogMapper,
             plantDetailsMapper, locationStockMapper, productInfoMapper, lossFlowService, plantActivityService,
-            cropProductService);
+            cropProductService, teamService);
         loginHelperMock = Mockito.mockStatic(LoginHelper.class);
         loginHelperMock.when(LoginHelper::getUserId).thenReturn(9001L);
     }
