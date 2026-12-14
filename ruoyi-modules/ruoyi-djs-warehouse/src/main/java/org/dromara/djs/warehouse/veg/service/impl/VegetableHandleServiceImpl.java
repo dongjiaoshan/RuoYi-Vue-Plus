@@ -1232,6 +1232,9 @@ public class VegetableHandleServiceImpl
         if (percent != null && (percent < 0 || percent > 100)) {
             throw new ServiceException("绩效百分比须在 0 到 100 之间");
         }
+        if (!useBatchHarvestTeams && (bo.getTeamIds() == null || bo.getTeamIds().isEmpty())) {
+            throw new ServiceException("请选择采摘班组");
+        }
         ScaleReading reading = ScaleReading.of(bo.getGrossWeight(), bo.getTareWeight(), weight);
         Long productId = bo.getProductId() == null
             ? resolveProductIdByCrop(bo.getCropId(), null)

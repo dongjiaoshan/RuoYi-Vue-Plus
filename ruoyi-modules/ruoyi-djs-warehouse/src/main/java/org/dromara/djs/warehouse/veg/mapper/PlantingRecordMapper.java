@@ -188,7 +188,7 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
         + " WHERE p.del_flag='0' AND p.crop_id=#{cropId} ";
     String PLOT_DETAIL_ORDER = " ORDER BY p.data_date DESC, p.id DESC";
 
-    @Select(PLOT_DETAIL_SQL + " AND p.tenant_id='1001' " + PLOT_DETAIL_ORDER)
+    @Select(PLOT_DETAIL_SQL + " AND p.tenant_id='1001' " + EXCLUDE_ACTIVITY_SEASON + PLOT_DETAIL_ORDER)
     List<VegPlotDetailVo> selectPlotDetailByCrop(@Param("cropId") Long cropId);
 
     @Select(PLOT_DETAIL_SQL + " AND p.tenant_id=#{tenantId} AND COALESCE(h.is_weighed, 0) != 1 "
