@@ -5,13 +5,20 @@ import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.core.service.DictService;
 import org.dromara.common.satoken.utils.LoginHelper;
+import org.dromara.djs.common.image.service.ImageUrlResolver;
+import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
+import org.dromara.djs.plant.crop.service.ICropProductService;
 import org.dromara.djs.plant.team.constant.PlantTeamConstants;
 import org.dromara.djs.plant.team.domain.query.PlantWorkTeamQuery;
 import org.dromara.djs.plant.team.service.IPlantWorkTeamService;
+import org.dromara.djs.warehouse.inout.domain.bo.PickActivitySaleBo;
+import org.dromara.djs.warehouse.inout.domain.bo.VegInActivitySubmitBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegInFinishBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegInSubmitBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegOutWorkbenchSubmitBo;
+import org.dromara.djs.warehouse.inout.domain.vo.PickActivityCropVo;
 import org.dromara.djs.warehouse.inout.domain.vo.RecentOutDestVo;
+import org.dromara.djs.warehouse.inout.domain.vo.VegInPlotVo;
 import org.dromara.djs.warehouse.inout.domain.vo.VegInOptionsVo;
 import org.dromara.djs.warehouse.inout.domain.vo.VegOutProductVo;
 import org.dromara.djs.warehouse.inout.domain.vo.VegOutStockRow;
@@ -24,7 +31,8 @@ import org.dromara.djs.warehouse.tare.domain.ScaleReading;
 import org.dromara.djs.warehouse.veg.domain.FeedAnimal;
 import org.dromara.djs.warehouse.veg.domain.bo.HarvestSubmitBo;
 import org.dromara.djs.warehouse.veg.domain.vo.VegCropVo;
-import org.dromara.djs.warehouse.veg.domain.vo.VegPlotDetailVo;
+import org.dromara.djs.warehouse.veg.domain.vo.VegPlotProductVo;
+import org.dromara.djs.warehouse.veg.domain.bo.PickActivitySubmitBo;
 import org.dromara.djs.warehouse.veg.service.IVegetableHandleService;
 import org.dromara.djs.warehouse.vegout.domain.bo.VegOutItemBo;
 import org.dromara.djs.warehouse.vegout.domain.bo.VegOutSubmitBo;
@@ -33,8 +41,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -48,9 +59,8 @@ import java.util.Set;
  *
  * <p>只做编排与展示，不写任何库存或台账：</p>
  * <ul>
- *   <li>入库 = 小程序毛菜处理「采摘录入」：{@link IVegetableHandleService#submitHarvest}
- *       （handle_record + 毛菜保鲜库地块篮 + veg_stock_in 流水，毛菜保鲜库入库的唯一写入口）；
- *       「处理完成」= 同一入口按 0 kg + 地块称重完成收口，判定全部由该入口执行。</li>
+ *   <li>普通地块经 {@link IVegetableHandleService#submitHarvest} 称重、入库和收口。
+ *       活动地块和活动销售经 {@link IVegetableHandleService#submitPickActivity(PickActivitySubmitBo)} 录入。</li>
  *   <li>出库 = 毛菜间出库的记账：{@link IVegOutService#submitVegetableOut}
  *       （先进先出扣篮 + backstage_out 流水；去向「猪只饲料 / 家禽饲料」同时写有机饲喂记录 feed_log）。</li>
  * </ul>
@@ -68,6 +78,7 @@ public class VegInoutWorkbenchService {
     /** 去向：家禽饲料 = 出库去向字典的「家禽饲料」（V7 行13，逻辑同猪养殖饲料，只差饲喂动物）。 */
     static final String DEST_POULTRY_FEED = FeedAnimal.OUT_DEST_POULTRY;
     static final String OUT_DEST_DICT = "djs_stock_out_dest";
+    private static final ZoneId FARM_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final IVegetableHandleService vegHandleService;
     private final IVegOutService vegOutService;
@@ -75,20 +86,106 @@ public class VegInoutWorkbenchService {
     private final LocationInfoMapper locationMapper;
     private final VegInoutWorkbenchMapper workbenchMapper;
     private final DictService dictService;
+    private final ICropProductService cropProductService;
+    private final ImageUrlResolver imageUrlResolver;
 
-    /**
-     * 作物列表：小程序毛菜处理作物列表中仍有地块可入库的作物（V6 row291）。
-     * 地块全部称重完成的作物在入库页已无可录地块，不再展示；小程序按毛菜处理完成过滤，口径不受影响。
-     */
+    /** 普通可称重作物和采摘中的活动作物按作物 ID 合并。 */
     public List<VegCropVo> crops() {
-        Set<Long> weighable = new HashSet<>(workbenchMapper.selectCropIdsWithPendingWeigh());
-        return vegHandleService.listCrops().stream().filter(crop -> weighable.contains(crop.getCropId())).toList();
+        String tenant = CropInfoMapper.pickTenant();
+        Set<Long> weighable = new HashSet<>(workbenchMapper.selectCropIdsWithPendingWeigh(tenant));
+        Map<Long, VegCropVo> crops = new LinkedHashMap<>();
+        for (VegCropVo crop : vegHandleService.listOrdinaryInCrops()) {
+            if (weighable.contains(crop.getCropId())) {
+                crops.put(crop.getCropId(), crop);
+            }
+        }
+        for (VegCropVo activity : activityCrops(tenant)) {
+            crops.merge(activity.getCropId(), activity, (ordinary, extra) -> {
+                ordinary.setExpectedYield(nz(ordinary.getExpectedYield()).add(extra.getExpectedYield()));
+                ordinary.setHarvestWeight(nz(ordinary.getHarvestWeight()).add(extra.getHarvestWeight()));
+                ordinary.setPendingPlotCount(ordinary.getPendingPlotCount() + extra.getPendingPlotCount());
+                return ordinary;
+            });
+        }
+        return new ArrayList<>(crops.values());
     }
 
-    /** 作物可继续入库的采摘地块；已称重完成的记录仍留在小程序果蔬处理链路。 */
-    public List<VegPlotDetailVo> plots(Long cropId) {
-        return vegHandleService.listPlotsByCrop(cropId).stream()
-            .filter(plot -> !"done".equals(plot.getWeighStatus())).toList();
+    public List<PickActivityCropVo> pickActivityCrops() {
+        String tenant = CropInfoMapper.pickTenant();
+        LocalDate today = LocalDate.now(FARM_ZONE);
+        List<VegCropVo> crops = activityCrops(tenant);
+        if (crops.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, BigDecimal> sales = new HashMap<>();
+        for (var sale : workbenchMapper.selectActivitySales(tenant, today)) {
+            sales.put(sale.cropId(), sale.saleWeight());
+        }
+        return crops.stream()
+            .map(crop -> new PickActivityCropVo(crop.getCropId(), crop.getCropName(), crop.getThumbUrl(),
+                sales.getOrDefault(crop.getCropId(), BigDecimal.ZERO))).toList();
+    }
+
+    private List<VegCropVo> activityCrops(String tenant) {
+        List<VegCropVo> crops = workbenchMapper.selectActivityCrops(tenant);
+        if (!crops.isEmpty()) {
+            List<String> urls = imageUrlResolver.resolveList(crops.stream()
+                .map(crop -> new ImageUrlResolver.Item(crop.getImageOssId(), "vegetable")).toList());
+            for (int i = 0; i < crops.size(); i++) {
+                crops.get(i).setThumbUrl(urls.get(i));
+            }
+        }
+        return crops;
+    }
+
+    public List<VegInPlotVo> plots(Long cropId) {
+        List<VegInPlotVo> plots = new ArrayList<>();
+        vegHandleService.listOrdinaryInPlots(cropId).stream().map(VegInPlotVo::ordinary).forEach(plots::add);
+        var activityPlots = workbenchMapper.selectActivityPlots(CropInfoMapper.pickTenant(), cropId);
+        if (!activityPlots.isEmpty()) {
+            List<VegPlotProductVo> products = cropProductService.listByCrop(cropId).stream().map(product -> {
+                VegPlotProductVo entry = new VegPlotProductVo();
+                entry.setProductId(product.getProductId());
+                entry.setProductName(product.getProductName());
+                entry.setSelectable(true);
+                return entry;
+            }).toList();
+            for (var plot : activityPlots) {
+                plots.add(VegInPlotVo.activity(plot.detailId(), plot.plotId(), plot.plotCode(), plot.expectYield(),
+                    plot.harvestWeight(), products));
+            }
+        }
+        return plots;
+    }
+
+    public Long submitActivitySale(PickActivitySaleBo bo) {
+        PickActivitySubmitBo activity = activity(bo.cropId(), "sale", bo.weight(), bo.grossWeight(), bo.tareWeight());
+        return vegHandleService.submitPickActivity(activity, null, true);
+    }
+
+    public Long submitActivityIn(VegInActivitySubmitBo bo) {
+        var source = workbenchMapper.selectActivitySource(CropInfoMapper.pickTenant(), bo.plantDetailId());
+        if (source == null || source.cropId() == null || source.plotId() == null) {
+            throw new ServiceException("该活动地块已不可录入，请刷新后重试");
+        }
+        PickActivitySubmitBo activity = activity(source.cropId(), "veg_fresh", bo.weight(), bo.grossWeight(), bo.tareWeight());
+        activity.setPlotId(source.plotId());
+        activity.setProductId(bo.productId());
+        activity.setTeamIds(requireTeams(bo.teamIds()));
+        activity.setPerfPercent(bo.perfPercent() == null ? 100 : requirePercent(bo.perfPercent()));
+        return vegHandleService.submitPickActivity(activity, bo.plantDetailId(), false);
+    }
+
+    private static PickActivitySubmitBo activity(Long cropId, String destination, BigDecimal weight,
+                                                 BigDecimal grossWeight, BigDecimal tareWeight) {
+        PickActivitySubmitBo activity = new PickActivitySubmitBo();
+        activity.setCropId(cropId);
+        activity.setActivityDate(LocalDate.now(FARM_ZONE));
+        activity.setPickDest(destination);
+        activity.setPickWeight(weight);
+        activity.setGrossWeight(grossWeight);
+        activity.setTareWeight(tareWeight);
+        return activity;
     }
 
     /** 去向库位名 + 启用班组（小程序 TeamPicker 同样只列启用班组）。 */

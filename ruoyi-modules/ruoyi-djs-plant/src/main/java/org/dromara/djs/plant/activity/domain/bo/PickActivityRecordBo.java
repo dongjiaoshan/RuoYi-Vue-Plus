@@ -15,6 +15,8 @@ public class PickActivityRecordBo {
     private BigDecimal pickWeight;
     private String pickDest;
     private Long plotId;
+    private Long plantDetailId;
+    private boolean useBatchHarvestTeams;
     private Long recorderId;
     private Long productId;
     private Integer perfPercent;

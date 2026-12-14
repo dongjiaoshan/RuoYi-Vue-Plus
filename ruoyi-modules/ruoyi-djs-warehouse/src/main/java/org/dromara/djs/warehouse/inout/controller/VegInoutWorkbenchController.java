@@ -7,18 +7,21 @@ import org.dromara.common.core.domain.R;
 import org.dromara.common.idempotent.annotation.RepeatSubmit;
 import org.dromara.common.log.annotation.Log;
 import org.dromara.common.log.enums.BusinessType;
+import org.dromara.djs.warehouse.inout.domain.bo.PickActivitySaleBo;
+import org.dromara.djs.warehouse.inout.domain.bo.VegInActivitySubmitBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegInFinishBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegOutFinishBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegInSubmitBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegOutWorkbenchSubmitBo;
+import org.dromara.djs.warehouse.inout.domain.vo.PickActivityCropVo;
 import org.dromara.djs.warehouse.inout.domain.vo.RecentOutDestVo;
+import org.dromara.djs.warehouse.inout.domain.vo.VegInPlotVo;
 import org.dromara.djs.warehouse.inout.domain.vo.VegInOptionsVo;
 import org.dromara.djs.warehouse.inout.domain.vo.VegOutProductVo;
 import org.dromara.djs.warehouse.inout.domain.vo.VegOutStockVo;
 import org.dromara.djs.warehouse.inout.service.VegInoutWorkbenchService;
 import org.dromara.djs.warehouse.inout.service.VegOutFinishService;
 import org.dromara.djs.warehouse.veg.domain.vo.VegCropVo;
-import org.dromara.djs.warehouse.veg.domain.vo.VegPlotDetailVo;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -39,7 +42,29 @@ public class VegInoutWorkbenchController {
     private final VegInoutWorkbenchService service;
     private final VegOutFinishService finishService;
 
-    /** 果蔬入库：作物列表（同小程序毛菜处理）。 */
+    @SaCheckPermission("djs:warehouse:inout:pickActivity:query")
+    @GetMapping("/pick-activity/crops")
+    public R<List<PickActivityCropVo>> pickActivityCrops() {
+        return R.ok(service.pickActivityCrops());
+    }
+
+    @SaCheckPermission("djs:warehouse:inout:pickActivity:sale")
+    @Log(title = "仓库-采摘活动销售出库", businessType = BusinessType.INSERT)
+    @RepeatSubmit
+    @PostMapping("/pick-activity/sale")
+    public R<Long> submitActivitySale(@Valid @RequestBody PickActivitySaleBo bo) {
+        return R.ok(service.submitActivitySale(bo));
+    }
+
+    @SaCheckPermission("djs:warehouse:inout:submit")
+    @Log(title = "仓库-活动地块毛菜入库", businessType = BusinessType.INSERT)
+    @RepeatSubmit
+    @PostMapping("/in/activity-submit")
+    public R<Long> submitActivityIn(@Valid @RequestBody VegInActivitySubmitBo bo) {
+        return R.ok(service.submitActivityIn(bo));
+    }
+
+    /** 果蔬入库：仍可入库的普通与活动作物。 */
     @SaCheckPermission("djs:warehouse:inout:query")
     @GetMapping("/in/crops")
     public R<List<VegCropVo>> crops() {
@@ -49,7 +74,7 @@ public class VegInoutWorkbenchController {
     /** 果蔬入库：作物的采摘地块。 */
     @SaCheckPermission("djs:warehouse:inout:query")
     @GetMapping("/in/plots")
-    public R<List<VegPlotDetailVo>> plots(@RequestParam Long cropId) {
+    public R<List<VegInPlotVo>> plots(@RequestParam Long cropId) {
         return R.ok(service.plots(cropId));
     }
 

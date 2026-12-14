@@ -20,7 +20,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 @Service
@@ -63,10 +65,15 @@ public class PlantActivityServiceImpl extends DjsBaseServiceImpl<PlantActivityMa
             }
         }
         boolean sale = "sale".equals(bo.getPickDest());
+        if (bo.getPlantDetailId() != null && plots.stream().noneMatch(plot ->
+            bo.getPlantDetailId().equals(plot.detailId()) && Objects.equals(bo.getPlotId(), plot.plotId()))) {
+            throw new ServiceException("该活动地块已不可录入，请刷新后重试");
+        }
         if (!sale && !plotIds.contains(bo.getPlotId())) {
             throw new ServiceException("请选择该作物采摘中的活动地块作为入库来源");
         }
 
+        List<Long> teamIds = bo.isUseBatchHarvestTeams() ? batchHarvestTeams(tenant, bo) : bo.getTeamIds();
         BigDecimal weight = bo.getPickWeight();
         PlantActivity activity = new PlantActivity();
         activity.setCropId(bo.getCropId());
@@ -77,9 +84,9 @@ public class PlantActivityServiceImpl extends DjsBaseServiceImpl<PlantActivityMa
         activity.setProductId(bo.getProductId());
         activity.setPlotId(sale ? null : bo.getPlotId());
         activity.setRecorderId(bo.getRecorderId());
-        activity.setPerfPercent(bo.getPerfPercent());
+        activity.setPerfPercent(bo.isUseBatchHarvestTeams() && bo.getPerfPercent() == null ? Integer.valueOf(100) : bo.getPerfPercent());
         baseMapper.insert(activity);
-        teamLinkService.syncActivityTeams(activity.getId(), bo.getTeamIds());
+        teamLinkService.syncActivityTeams(activity.getId(), teamIds);
 
         int count = plots.size();
         BigDecimal share = weight.divide(BigDecimal.valueOf(count), 3, RoundingMode.DOWN);
@@ -100,6 +107,15 @@ public class PlantActivityServiceImpl extends DjsBaseServiceImpl<PlantActivityMa
             allocationMapper.insert(snapshot);
         }
         return activity.getId();
+    }
+
+    private List<Long> batchHarvestTeams(String tenant, PickActivityRecordBo bo) {
+        Set<Long> teams = new LinkedHashSet<>(
+            detailsMapper.selectPickBatchHarvestTeamsForUpdate(tenant, bo.getCropId(), bo.getActivityDate()));
+        if (teams.isEmpty()) {
+            throw new ServiceException("该作物没有可用的采收班组，请先在采摘活动里配置");
+        }
+        return List.copyOf(teams);
     }
 
     @Override

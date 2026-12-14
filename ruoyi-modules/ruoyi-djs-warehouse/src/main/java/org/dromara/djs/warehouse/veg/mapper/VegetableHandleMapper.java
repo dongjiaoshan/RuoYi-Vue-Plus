@@ -11,6 +11,8 @@ import java.math.BigDecimal;
 import java.sql.Date;
 import java.util.List;
 
+import static org.dromara.djs.warehouse.veg.mapper.PlantingRecordMapper.EXCLUDE_ACTIVITY_SEASON;
+
 /**
  * 毛菜处理汇总 Mapper（WMS-VEG-001）。
  *
@@ -75,7 +77,7 @@ public interface VegetableHandleMapper extends BaseMapperPlus<VegetableHandle, V
      * {@code disasterLoss} 供 mp 展示扣减明细。底层灾害损失已按 plot_id+date 存于 loss_yield，按作物聚合即
      * 该作物所辖可处理地块的灾害损失之和。</p>
      */
-    @Select("SELECT p.crop_id AS cropId, MAX(p.crop_name) AS cropName,"
+    String CROP_AGG_SQL = "SELECT p.crop_id AS cropId, MAX(p.crop_name) AS cropName,"
         + "       MAX(COALESCE(prod.image_oss_id, c.image_oss_id)) AS imageOssId,"
         + "       COALESCE(SUM(h.picked_weight),0) AS harvestWeight,"
         + "       COALESCE(SUM(h.feed_weight),0) AS feedWeight,"
@@ -113,10 +115,15 @@ public interface VegetableHandleMapper extends BaseMapperPlus<VegetableHandle, V
         + "              WHERE fr.del_flag='0' AND fr.tenant_id='1001'"
         + "                AND fr.farm_type='disaster' AND fr.crop_id IS NOT NULL"
         + "              GROUP BY fr.crop_id) dl ON dl.crop_id=p.crop_id"
-        + " WHERE p.tenant_id='1001' AND p.del_flag='0'"
-        + " GROUP BY p.crop_id"
+        + " WHERE p.del_flag='0' ";
+    String CROP_AGG_GROUP = " GROUP BY p.crop_id"
         + " HAVING SUM(CASE WHEN p.handle_status <> 'done' THEN 1 ELSE 0 END) > 0"
-        + " ORDER BY MAX(p.data_date) DESC")
+        + " ORDER BY MAX(p.data_date) DESC";
+
+    @Select(CROP_AGG_SQL + " AND p.tenant_id='1001' " + CROP_AGG_GROUP)
     List<VegCropVo> selectCropAggList();
+
+    @Select(CROP_AGG_SQL + " AND p.tenant_id=#{tenantId} " + EXCLUDE_ACTIVITY_SEASON + CROP_AGG_GROUP)
+    List<VegCropVo> selectOrdinaryInCropAggList(@Param("tenantId") String tenantId);
 
 }

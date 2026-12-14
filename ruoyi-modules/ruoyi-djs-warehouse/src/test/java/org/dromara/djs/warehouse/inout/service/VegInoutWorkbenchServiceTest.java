@@ -6,6 +6,13 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.core.service.DictService;
 import org.dromara.common.satoken.utils.LoginHelper;
+import org.dromara.djs.common.image.service.ImageUrlResolver;
+import org.dromara.djs.plant.crop.domain.vo.CropProductVo;
+import org.dromara.djs.plant.crop.service.ICropProductService;
+import org.dromara.djs.warehouse.inout.domain.bo.PickActivitySaleBo;
+import org.dromara.djs.warehouse.inout.domain.bo.VegInActivitySubmitBo;
+import org.dromara.djs.warehouse.inout.domain.vo.VegInPlotVo;
+import org.dromara.djs.warehouse.veg.domain.bo.PickActivitySubmitBo;
 import org.dromara.djs.plant.team.domain.query.PlantWorkTeamQuery;
 import org.dromara.djs.plant.team.domain.vo.PlantWorkTeamVo;
 import org.dromara.djs.plant.team.service.IPlantWorkTeamService;
@@ -40,6 +47,8 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,6 +57,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -73,6 +83,8 @@ class VegInoutWorkbenchServiceTest {
     @Mock LocationInfoMapper locationMapper;
     @Mock VegInoutWorkbenchMapper workbenchMapper;
     @Mock DictService dictService;
+    @Mock ICropProductService cropProductService;
+    @Mock ImageUrlResolver imageUrlResolver;
     @InjectMocks VegInoutWorkbenchService service;
     MockedStatic<LoginHelper> login;
 
@@ -144,26 +156,87 @@ class VegInoutWorkbenchServiceTest {
         weighable.setCropId(101L);
         VegCropVo allWeighed = new VegCropVo();
         allWeighed.setCropId(102L);
-        when(vegHandleService.listCrops()).thenReturn(List.of(weighable, allWeighed));
-        when(workbenchMapper.selectCropIdsWithPendingWeigh()).thenReturn(List.of(101L, 999L));
+        when(vegHandleService.listOrdinaryInCrops()).thenReturn(List.of(weighable, allWeighed));
+        when(workbenchMapper.selectCropIdsWithPendingWeigh("1001")).thenReturn(List.of(101L, 999L));
 
         assertThat(service.crops()).containsExactly(weighable);
     }
 
     @Test
-    void inPlotsHideWeighedPlotsWithoutChangingTheirProcessingState() {
-        VegPlotDetailVo pending = new VegPlotDetailVo();
-        pending.setPlantingRecordId(501L);
-        pending.setWeighStatus("pending");
-        pending.setProcessStatus("pending");
-        VegPlotDetailVo weighed = new VegPlotDetailVo();
-        weighed.setPlantingRecordId(502L);
-        weighed.setWeighStatus("done");
-        weighed.setProcessStatus("pending");
-        when(vegHandleService.listPlotsByCrop(101L)).thenReturn(List.of(pending, weighed));
+    void inPlotsCombineOrdinaryAndActivityCardsWithIndependentSourceIds() {
+        VegPlotDetailVo ordinary = new VegPlotDetailVo();
+        ordinary.setPlantingRecordId(501L);
+        ordinary.setPlotId(9L);
+        ordinary.setWeighStatus("pending");
+        when(vegHandleService.listOrdinaryInPlots(101L)).thenReturn(List.of(ordinary));
+        when(workbenchMapper.selectActivityPlots("1001", 101L)).thenReturn(List.of(
+            new VegInoutWorkbenchMapper.ActivityPlot(501L, 9L, "P09", new BigDecimal("12"), new BigDecimal("5"))));
+        CropProductVo product = new CropProductVo();
+        product.setProductId(PRODUCT);
+        product.setProductName("黄瓜");
+        when(cropProductService.listByCrop(101L)).thenReturn(List.of(product));
 
-        assertThat(service.plots(101L)).containsExactly(pending);
-        assertThat(weighed.getProcessStatus()).isEqualTo("pending");
+        var cards = service.plots(101L);
+        assertThat(cards).extracting(VegInPlotVo::kind).containsExactly("ordinary", "activity");
+        assertThat(cards.get(0).plantingRecordId()).isEqualTo(501L);
+        assertThat(cards.get(1).plantDetailId()).isEqualTo(501L);
+        assertThat(cards.get(1).plantingRecordId()).isNull();
+        assertThat(cards.get(1).products().getFirst().getProductId()).isEqualTo(PRODUCT);
+    }
+
+    @Test
+    void currentSaleWeightUsesShanghaiDateAndCropId() {
+        VegCropVo picking = new VegCropVo();
+        picking.setCropId(101L);
+        picking.setCropName("黄瓜");
+        when(workbenchMapper.selectActivityCrops("1001")).thenReturn(List.of(picking));
+        when(imageUrlResolver.resolveList(any())).thenReturn(List.of("https://example.test/crop"));
+        when(workbenchMapper.selectActivitySales(eq("1001"), any())).thenReturn(List.of(
+            new VegInoutWorkbenchMapper.ActivitySaleWeight(101L, new BigDecimal("3.125")),
+            new VegInoutWorkbenchMapper.ActivitySaleWeight(102L, new BigDecimal("8.000"))));
+
+        var cards = service.pickActivityCrops();
+
+        assertThat(cards).hasSize(1);
+        assertThat(cards.getFirst().saleWeight()).isEqualByComparingTo("3.125");
+        verify(workbenchMapper).selectActivitySales("1001", LocalDate.now(ZoneId.of("Asia/Shanghai")));
+    }
+
+    @Test
+    void activitySaleDelegatesDerivationAndDoesNotAcceptPerformanceFromClient() {
+        when(vegHandleService.submitPickActivity(any(), isNull(), eq(true))).thenReturn(81L);
+        assertThat(service.submitActivitySale(new PickActivitySaleBo(101L, new BigDecimal("6.002"), null, null))).isEqualTo(81L);
+        var sent = ArgumentCaptor.forClass(PickActivitySubmitBo.class);
+        verify(vegHandleService).submitPickActivity(sent.capture(), isNull(), eq(true));
+        assertThat(sent.getValue().getPickDest()).isEqualTo("sale");
+        assertThat(sent.getValue().getPerfPercent()).isNull();
+        assertThat(sent.getValue().getActivityDate()).isEqualTo(LocalDate.now(ZoneId.of("Asia/Shanghai")));
+    }
+
+    @Test
+    void activityIntakeDerivesSourceAndDelegatesWithExactDetail() {
+        when(workbenchMapper.selectActivitySource("1001", 501L)).thenReturn(new VegInoutWorkbenchMapper.ActivitySource(101L, 9L));
+        when(vegHandleService.submitPickActivity(any(), eq(501L), eq(false))).thenReturn(82L);
+        var bo = new VegInActivitySubmitBo(501L, PRODUCT, new BigDecimal("6.002"),
+            new BigDecimal("7.002"), BigDecimal.ONE, List.of(31L, 31L), null);
+
+        assertThat(service.submitActivityIn(bo)).isEqualTo(82L);
+        var sent = ArgumentCaptor.forClass(PickActivitySubmitBo.class);
+        verify(vegHandleService).submitPickActivity(sent.capture(), eq(501L), eq(false));
+        assertThat(sent.getValue().getCropId()).isEqualTo(101L);
+        assertThat(sent.getValue().getPlotId()).isEqualTo(9L);
+        assertThat(sent.getValue().getPickDest()).isEqualTo("veg_fresh");
+        assertThat(sent.getValue().getPerfPercent()).isEqualTo(100);
+        assertThat(sent.getValue().getTeamIds()).containsExactly(31L);
+        assertThat(sent.getValue().getGrossWeight()).isEqualByComparingTo("7.002");
+    }
+
+    @Test
+    void activityIntakeRejectsMissingOrForeignSourceBeforeDelegation() {
+        var bo = new VegInActivitySubmitBo(502L, PRODUCT, new BigDecimal("6.002"), null, null, List.of(31L), 100);
+        assertThatThrownBy(() -> service.submitActivityIn(bo)).isInstanceOf(ServiceException.class)
+            .hasMessageContaining("已不可录入");
+        verifyNoInteractions(vegHandleService);
     }
 
     @Test

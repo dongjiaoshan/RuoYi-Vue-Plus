@@ -1,8 +1,14 @@
 package org.dromara.djs.warehouse.inout.controller;
 
+import cn.dev33.satoken.SaManager;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.exception.NotPermissionException;
+import cn.dev33.satoken.stp.StpLogic;
+import cn.dev33.satoken.strategy.SaAnnotationStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validation;
+import org.dromara.djs.warehouse.inout.domain.bo.PickActivitySaleBo;
+import org.dromara.djs.warehouse.inout.domain.bo.VegInActivitySubmitBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegInFinishBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegInSubmitBo;
 import org.dromara.djs.warehouse.inout.domain.bo.VegOutWorkbenchSubmitBo;
@@ -26,6 +32,9 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -99,6 +108,27 @@ class VegInoutWorkbenchControllerTest {
             .isInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
         assertThatThrownBy(() -> mapper.readValue("{\"perfPercent\":1.5}", VegInFinishBo.class))
             .isInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
+    }
+
+    @Test
+    void permissionChecksRejectUsersMissingEachNewEndpointPermission() throws Exception {
+        Method query = VegInoutWorkbenchController.class.getMethod("pickActivityCrops");
+        Method sell = VegInoutWorkbenchController.class.getMethod("submitActivitySale", PickActivitySaleBo.class);
+        Method intake = VegInoutWorkbenchController.class.getMethod("submitActivityIn", VegInActivitySubmitBo.class);
+        Map<Method, String> endpointPermissions = Map.of(
+            query, "djs:warehouse:inout:pickActivity:query",
+            sell, "djs:warehouse:inout:pickActivity:sale",
+            intake, "djs:warehouse:inout:submit");
+        StpLogic logic = mock(StpLogic.class);
+        try (var saManager = mockStatic(SaManager.class)) {
+            saManager.when(() -> SaManager.getStpLogic("", false)).thenReturn(logic);
+            for (var endpoint : endpointPermissions.entrySet()) {
+                String permission = endpoint.getValue();
+                doThrow(new NotPermissionException(permission)).when(logic).checkPermissionAnd(permission);
+                assertThatThrownBy(() -> SaAnnotationStrategy.instance.checkMethodAnnotation.accept(endpoint.getKey()))
+                    .isInstanceOf(NotPermissionException.class).hasMessageContaining(permission);
+            }
+        }
     }
 
     @Test

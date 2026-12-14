@@ -51,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -873,13 +874,40 @@ class VegetableHandleServiceImplTest {
         return h;
     }
 
+    private void mockCompletedOrdinarySeason() {
+        var detail = new org.dromara.djs.plant.plan.domain.PlantDetails();
+        detail.setId(40001L);
+        detail.setIsPick(2);
+        detail.setHarvestStatus("completed");
+        var assistant = new org.apache.ibatis.builder.MapperBuilderAssistant(
+            new com.baomidou.mybatisplus.core.MybatisConfiguration(), "test");
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, detail.getClass());
+        when(plantingRecordMapper.selectHarvestSeasonForUpdate(60001L, "1001")).thenReturn(List.of(detail));
+    }
+
+    @Test
+    void ordinarySubmitAndFinishRejectAnActivitySeason() {
+        var detail = new org.dromara.djs.plant.plan.domain.PlantDetails();
+        detail.setId(40003L);
+        detail.setIsPick(1);
+        detail.setHarvestStatus("completed");
+        when(plantingRecordMapper.selectById(60001L)).thenReturn(samplePlanting("pending"));
+        when(plantingRecordMapper.selectHarvestSeasonForUpdate(60001L, "1001")).thenReturn(List.of(detail));
+
+        assertThatThrownBy(() -> service.submitHarvest(harvestBo("1.000", 0, List.of(30001L))))
+            .isInstanceOf(ServiceException.class).hasMessageContaining("活动地块");
+        assertThatThrownBy(() -> service.submitHarvest(harvestBo("0", 1, List.of())))
+            .isInstanceOf(ServiceException.class).hasMessageContaining("活动地块");
+        verifyNoInteractions(recordMapper, stockFlowMapper, plantDetailsMapper);
+    }
+
     @Test
     @DisplayName("row28①：重量 0 + 称重完成=是 → 提交成功，落 0 kg 记录 + is_weighed 推 1，picked 不变")
     void testHarvest_ZeroWeight_WeighFinish_Ok() {
         when(plantingRecordMapper.selectById(60001L)).thenReturn(samplePlanting("processing"));
         when(handleMapper.selectByPlantingRecordId(60001L)).thenReturn(harvestHandle("50.000"));
         // weighFinish=1 的前置门：种植端该地块采摘已完成
-        when(plantDetailsMapper.selectCount(any())).thenReturn(1L);
+        mockCompletedOrdinarySeason();
 
         Long handleId = service.submitHarvest(harvestBo("0", 1, List.of(30001L)));
         assertThat(handleId).isEqualTo(70001L);
@@ -962,7 +990,7 @@ class VegetableHandleServiceImplTest {
         var details = new org.dromara.djs.plant.plan.domain.PlantDetails();
         details.setId(40001L);
         details.setHarvestStatus("picking");
-        when(plantDetailsMapper.selectList(any())).thenReturn(List.of(details));
+        when(plantingRecordMapper.selectHarvestSeasonForUpdate(60001L, "1001")).thenReturn(List.of(details));
         var configuration = new org.apache.ibatis.builder.MapperBuilderAssistant(
             new com.baomidou.mybatisplus.core.MybatisConfiguration(), "test");
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(configuration, details.getClass());
@@ -1036,7 +1064,7 @@ class VegetableHandleServiceImplTest {
         planting.setProductId(null);
         when(plantingRecordMapper.selectById(60001L)).thenReturn(planting);
         when(handleMapper.selectByPlantingRecordId(60001L)).thenReturn(harvestHandle("50.000"));
-        when(plantDetailsMapper.selectCount(any())).thenReturn(1L);
+        mockCompletedOrdinarySeason();
 
         service.submitHarvest(harvestBo("0", 1, List.of()));
 
@@ -1051,7 +1079,7 @@ class VegetableHandleServiceImplTest {
     void testHarvest_ZeroWeight_NoStockSideEffect() {
         when(plantingRecordMapper.selectById(60001L)).thenReturn(samplePlanting("processing"));
         when(handleMapper.selectByPlantingRecordId(60001L)).thenReturn(harvestHandle("50.000"));
-        when(plantDetailsMapper.selectCount(any())).thenReturn(1L);
+        mockCompletedOrdinarySeason();
         mockCropProduct();
         mockFreshLocation();
 
@@ -1084,7 +1112,7 @@ class VegetableHandleServiceImplTest {
     void testHarvest_ZeroWeight_WeighFinish_NoTeam_Ok() {
         when(plantingRecordMapper.selectById(60001L)).thenReturn(samplePlanting("processing"));
         when(handleMapper.selectByPlantingRecordId(60001L)).thenReturn(harvestHandle("50.000"));
-        when(plantDetailsMapper.selectCount(any())).thenReturn(1L);
+        mockCompletedOrdinarySeason();
 
         // teamIds=null 模拟 mp 完全不传班组字段（比空数组更极端，服务端不得 NPE）
         Long handleId = service.submitHarvest(harvestBo("0", 1, null));
@@ -1103,7 +1131,7 @@ class VegetableHandleServiceImplTest {
     void testHarvest_PositiveWeight_NoTeam_Rejected() {
         when(plantingRecordMapper.selectById(60001L)).thenReturn(samplePlanting("processing"));
         when(handleMapper.selectByPlantingRecordId(60001L)).thenReturn(harvestHandle("50.000"));
-        when(plantDetailsMapper.selectCount(any())).thenReturn(1L);
+        mockCompletedOrdinarySeason();
 
         assertThatThrownBy(() -> service.submitHarvest(harvestBo("12.500", 0, List.of())))
             .isInstanceOf(ServiceException.class)

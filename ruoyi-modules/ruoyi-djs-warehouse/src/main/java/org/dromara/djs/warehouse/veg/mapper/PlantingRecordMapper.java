@@ -1,9 +1,11 @@
 package org.dromara.djs.warehouse.veg.mapper;
 
+import com.baomidou.mybatisplus.annotation.InterceptorIgnore;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
+import org.dromara.djs.plant.plan.domain.PlantDetails;
 import org.dromara.djs.warehouse.veg.domain.PlantingRecord;
 import org.dromara.djs.warehouse.veg.domain.vo.PendingPlantingRecordVo;
 import org.dromara.djs.warehouse.veg.domain.vo.VegPlotDetailVo;
@@ -18,6 +20,30 @@ import java.util.List;
  * @since WMS-VEG-001
  */
 public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, PlantingRecord> {
+
+    /** 仓库记录的实际种植日期来自采摘激活事件；无种植日期的旧记录使用采摘日期。 */
+    String SAME_HARVEST_SEASON = """
+        d.tenant_id = p.tenant_id AND d.del_flag = '0' AND d.crop_id = p.crop_id AND d.plot_id = p.plot_id
+        AND ((p.plant_date IS NOT NULL AND d.begin_actualdate = p.plant_date)
+            OR (p.plant_date IS NULL AND (
+                   p.harvest_date IN (d.begin_harvestdate, d.end_harvestdate)
+                   OR (d.begin_actualdate IS NULL AND d.begin_harvestdate IS NULL AND d.end_harvestdate IS NULL))))
+        """;
+    String EXCLUDE_ACTIVITY_SEASON = """
+        AND NOT EXISTS (SELECT 1 FROM t_plant_plant_details d WHERE
+        """ + SAME_HARVEST_SEASON + " AND d.is_pick = 1) ";
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+        SELECT d.id, d.is_pick, d.harvest_status
+          FROM t_warehouse_planting_record p
+          JOIN t_plant_plant_details d ON
+        """ + SAME_HARVEST_SEASON + """
+         WHERE p.id = #{id} AND p.tenant_id = #{tenantId} AND p.del_flag = '0'
+         ORDER BY d.id
+         FOR UPDATE OF d
+        """)
+    List<PlantDetails> selectHarvestSeasonForUpdate(@Param("id") Long id, @Param("tenantId") String tenantId);
 
     /** 锁住采摘来源行，使同一地块的首次建汇总、累计称重与完成操作在事务内串行。 */
     @Select("SELECT * FROM t_warehouse_planting_record WHERE id = #{id} AND del_flag='0' FOR UPDATE")
@@ -123,7 +149,7 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
      * （{@code LocationStockMapper#sumPlotProductStock} / {@code #selectPlotProductStocks} 同样带此条件）。
      * {@code third_phase=0} 排除三期篮（三期不按地块管理）。</p>
      */
-    @Select("SELECT p.id AS plantingRecordId, p.plot_id AS plotId, pl.plot_code AS plotCode, pl.plot_area AS plotArea,"
+    String PLOT_DETAIL_SQL = "SELECT p.id AS plantingRecordId, p.plot_id AS plotId, pl.plot_code AS plotCode, pl.plot_area AS plotArea,"
         + "       COALESCE(h.picked_weight,0) AS harvestWeight,"
         + "       COALESCE(h.handled_weight,0) AS handledWeight,"
         + "       COALESCE(h.feed_weight,0) AS feedWeight,"
@@ -159,8 +185,14 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
         + "                AND fr.farm_type='disaster' AND fr.crop_id IS NOT NULL AND fr.plot_id IS NOT NULL"
         + "              GROUP BY fr.plot_id, fr.crop_id) dl"
         + "    ON dl.plot_id=p.plot_id AND dl.crop_id=p.crop_id"
-        + " WHERE p.tenant_id='1001' AND p.del_flag='0' AND p.crop_id=#{cropId}"
-        + " ORDER BY p.data_date DESC, p.id DESC")
+        + " WHERE p.del_flag='0' AND p.crop_id=#{cropId} ";
+    String PLOT_DETAIL_ORDER = " ORDER BY p.data_date DESC, p.id DESC";
+
+    @Select(PLOT_DETAIL_SQL + " AND p.tenant_id='1001' " + PLOT_DETAIL_ORDER)
     List<VegPlotDetailVo> selectPlotDetailByCrop(@Param("cropId") Long cropId);
+
+    @Select(PLOT_DETAIL_SQL + " AND p.tenant_id=#{tenantId} AND COALESCE(h.is_weighed, 0) != 1 "
+        + EXCLUDE_ACTIVITY_SEASON + PLOT_DETAIL_ORDER)
+    List<VegPlotDetailVo> selectOrdinaryInPlots(@Param("cropId") Long cropId, @Param("tenantId") String tenantId);
 
 }

@@ -27,22 +27,58 @@ import java.util.Map;
  */
 public interface PlantDetailsMapper extends BaseMapperPlus<PlantDetails, PlantDetailsVo> {
 
+    String PICK_PLOT_JOIN = """
+          FROM t_plant_plant_details d
+          JOIN t_plant_plot_info p ON p.id = d.plot_id AND p.tenant_id = d.tenant_id AND p.del_flag = '0'
+        """;
+    String PICK_PLOT_WHERE = """
+         WHERE d.tenant_id = #{tenantId} AND d.del_flag = '0' AND d.crop_id IS NOT NULL
+           AND d.is_pick = 1 AND d.plant_status = 'completed'
+           AND d.rotated_at IS NULL AND p.plot_status IN (2, 3)
+           AND COALESCE(p.plot_type, '') != 'nursery'
+        """;
+
+    String PICK_PLOT_FROM = PICK_PLOT_JOIN + PICK_PLOT_WHERE;
+    String ACTIVE_PICK_PLOT_WHERE = PICK_PLOT_WHERE + " AND d.harvest_status = 'picking' ";
+    String ACTIVE_PICK_PLOT_FROM = PICK_PLOT_JOIN + ACTIVE_PICK_PLOT_WHERE;
+
     @InterceptorIgnore(tenantLine = "true")
     @Select("""
         <script>
         SELECT d.id AS detailId, d.plot_id AS plotId, p.plot_code AS plotCode
-          FROM t_plant_plant_details d
-          JOIN t_plant_plot_info p ON p.id = d.plot_id AND p.tenant_id = d.tenant_id AND p.del_flag = '0'
-         WHERE d.tenant_id = #{tenantId} AND d.crop_id = #{cropId} AND d.del_flag = '0'
-           AND d.is_pick = 1 AND d.harvest_status = 'picking' AND d.plant_status = 'completed'
-           AND d.rotated_at IS NULL AND p.plot_status IN (2, 3)
-           AND COALESCE(p.plot_type, '') != 'nursery'
+        """ + ACTIVE_PICK_PLOT_FROM + """
+           AND d.crop_id = #{cropId}
          ORDER BY d.id ASC
          <if test="lock">FOR UPDATE</if>
         </script>
         """)
     List<PickPlot> selectActivePickPlots(@Param("tenantId") String tenantId, @Param("cropId") Long cropId,
                                          @Param("lock") boolean lock);
+
+    /** 完采地块的采摘窗口须与本批仍在采摘的窗口相交，沿用活动切换时的批次起始口径。 */
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+        SELECT t.id
+        """ + PICK_PLOT_JOIN + """
+          LEFT JOIN t_plant_details_team dt ON dt.detail_id = d.id AND dt.tenant_id = d.tenant_id
+                 AND dt.del_flag = '0' AND dt.role = 'harvest'
+          JOIN t_plant_work_team t ON t.id = COALESCE(dt.team_id, d.harvest_by) AND t.tenant_id = d.tenant_id
+                 AND t.del_flag = '0' AND t.team_status = 1
+        """ + PICK_PLOT_WHERE + """
+           AND d.crop_id = #{cropId}
+           AND (d.harvest_status = 'picking' OR (
+                d.harvest_status = 'completed'
+                AND COALESCE(d.end_harvestdate, d.begin_harvestdate) >= COALESCE((
+                    SELECT MIN(CASE WHEN d.begin_harvestdate >= '1000-01-01' THEN d.begin_harvestdate END)
+        """ + ACTIVE_PICK_PLOT_FROM + """
+                       AND d.crop_id = #{cropId}
+                ), #{activityDate})
+           ))
+         ORDER BY d.id, t.id
+         FOR UPDATE
+        """)
+    List<Long> selectPickBatchHarvestTeamsForUpdate(@Param("tenantId") String tenantId, @Param("cropId") Long cropId,
+                                                   @Param("activityDate") LocalDate activityDate);
 
     @InterceptorIgnore(tenantLine = "true")
     @Update("""

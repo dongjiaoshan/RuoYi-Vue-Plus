@@ -97,7 +97,14 @@ public interface IVegetableHandleService {
     /** 原始活动、产量分摊和毛菜入库的共用事务入口。 */
     Long submitPickActivity(PickActivitySubmitBo bo);
 
+    /** 后台入口可指定活动茬次，或在事务内取销售班组。 */
+    Long submitPickActivity(PickActivitySubmitBo bo, Long plantDetailId, boolean useBatchHarvestTeams);
+
     List<PickPlot> listPickActivityPlots(Long cropId);
+
+    List<VegCropVo> listOrdinaryInCrops();
+
+    List<VegPlotDetailVo> listOrdinaryInPlots(Long cropId);
 
     /**
      * admin 列表（分页）。
