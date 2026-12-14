@@ -38,7 +38,7 @@ public final class FarmCycleCalculator {
             .sorted(RECORD_ORDER).toList();
         Map<Long, LocalDate> ownPlantingDates = new HashMap<>();
         for (FarmRecords row : ordered) {
-            if (FarmLifecycleRecordService.PLANTING.equals(row.getFarmType()) && row.getPlantDetailId() != null) {
+            if (FarmLifecycleRecordService.isPlantingType(row.getFarmType()) && row.getPlantDetailId() != null) {
                 ownPlantingDates.putIfAbsent(row.getPlantDetailId(), row.getFarmDate());
             }
         }

@@ -22,6 +22,7 @@ public class FarmLifecycleRecordService {
 
     public static final String SOWING = "sowing";
     public static final String PLANTING = "planting";
+    public static final String TRANSPLANTING = "transplanting";
     public static final String HARVEST_START = "harvest_start";
     public static final String HARVEST_END = "harvest_end";
 
@@ -39,15 +40,19 @@ public class FarmLifecycleRecordService {
         teamLinks.insertFarmTeams(row.getId(), teams);
     }
 
+    public static boolean isPlantingType(String type) {
+        return PLANTING.equals(type) || TRANSPLANTING.equals(type);
+    }
+
     public void adjustPlanting(Long detailId, LocalDate date, List<Long> teams) {
         List<FarmRecords> rows = plantingRecords(detailId);
-        boolean hasPlanting = rows.stream().anyMatch(row -> PLANTING.equals(row.getFarmType()));
+        boolean hasPlanting = rows.stream().anyMatch(row -> isPlantingType(row.getFarmType()));
         if (date != null && hasPlanting && rows.stream().anyMatch(row ->
             SOWING.equals(row.getFarmType()) && row.getFarmDate() != null && date.isBefore(row.getFarmDate()))) {
             throw new ServiceException("种植日期不能早于播种日期");
         }
         for (FarmRecords row : rows) {
-            boolean updateDate = date != null && (!hasPlanting || PLANTING.equals(row.getFarmType()))
+            boolean updateDate = date != null && (!hasPlanting || isPlantingType(row.getFarmType()))
                 && !date.equals(row.getFarmDate());
             if (updateDate || teams != null) {
                 records.update(null, Wrappers.<FarmRecords>lambdaUpdate()
@@ -88,6 +93,6 @@ public class FarmLifecycleRecordService {
     private List<FarmRecords> plantingRecords(Long detailId) {
         return records.selectList(Wrappers.<FarmRecords>lambdaQuery()
             .eq(FarmRecords::getPlantDetailId, detailId)
-            .in(FarmRecords::getFarmType, SOWING, PLANTING));
+            .in(FarmRecords::getFarmType, SOWING, PLANTING, TRANSPLANTING));
     }
 }

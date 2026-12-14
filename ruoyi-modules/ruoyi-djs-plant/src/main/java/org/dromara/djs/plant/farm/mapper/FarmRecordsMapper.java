@@ -269,7 +269,7 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
              WHERE del_flag = '0'
                AND tenant_id = '1001'
                AND farm_by IS NOT NULL
-               AND farm_type NOT IN ('sowing', 'planting')
+               AND farm_type NOT IN ('sowing', 'planting', 'transplanting')
                AND plot_id IN
                <foreach collection="plotIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
           ) t

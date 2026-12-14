@@ -311,7 +311,9 @@ public class TracePublicServiceImpl
         }
         Map<String, String> labels = readDictLabels(DictTypeConstants.FARM_WORK_TYPE);
         for (PublicTraceVo.PlotRecordRow row : rows) {
-            row.setWorkTypeLabel(row.getWorkType() == null ? null : labels.get(row.getWorkType()));
+            String type = row.getWorkType();
+            row.setWorkTypeLabel(type == null ? null : labels.getOrDefault(type,
+                FarmLifecycleRecordService.TRANSPLANTING.equals(type) ? "移栽" : null));
         }
     }
 

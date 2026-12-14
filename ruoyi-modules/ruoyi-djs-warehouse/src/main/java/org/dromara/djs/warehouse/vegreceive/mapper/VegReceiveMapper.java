@@ -358,8 +358,8 @@ public interface VegReceiveMapper extends BaseMapperPlus<VegReceive, VegReceive>
     String selectCropName(@Param("cropId") Long cropId);
 
     /**
-     * 外购产品是否配了可用的「外购追溯码配置」（V7 row101）：产品是支持外购的果蔬产品，
-     * 且至少配了一个仍然有效的果蔬原材料。
+     * 外购产品是否配了可用的「外购追溯码配置」（V7 row101）：产品是支持外购的果蔬或干货产品，
+     * 且至少配了一个仍然有效的果蔬或干货原材料。
      *
      * @param productId 外购产品 ID
      * @return 可用配置条数，0 = mp 不显示「果蔬溯源码」
@@ -369,10 +369,10 @@ public interface VegReceiveMapper extends BaseMapperPlus<VegReceive, VegReceive>
           FROM t_warehouse_product_outsource_trace t
           JOIN t_warehouse_product_info o
                  ON o.id = t.product_id AND o.tenant_id = '1001' AND o.del_flag = '0'
-                AND o.belong_type = 'vegetable' AND o.is_buy_out = 1
+                AND o.belong_type IN ('vegetable', 'dry_good') AND o.product_type = 1 AND o.is_buy_out = 1
           JOIN t_warehouse_product_info m
                  ON m.id = t.material_product_id AND m.tenant_id = '1001' AND m.del_flag = '0'
-                AND m.belong_type = 'vegetable' AND m.product_attr = 2
+                AND m.belong_type IN ('vegetable', 'dry_good') AND m.product_type = 1 AND m.product_attr = 2
          WHERE t.tenant_id = '1001'
            AND t.del_flag = '0'
            AND t.product_id = #{productId}
@@ -385,7 +385,7 @@ public interface VegReceiveMapper extends BaseMapperPlus<VegReceive, VegReceive>
      *
      * <p>三期货（{@code third_phase=1}）没有真实地块，不进候选。已删地块不返回。
      * 配置 / 产品条件与 {@link #countPurchaseTraceConfig} 一致，写入侧用本查询校验地块，
-     * 因此一次就挡住「非果蔬 / 未开外购 / 未配置」的产品带地块入库。</p>
+     * 因此一次就挡住「类别不符 / 未开外购 / 未配置」的产品带地块入库。</p>
      *
      * @param productId 外购产品 ID
      * @return 候选地块；无则空 list
@@ -398,10 +398,10 @@ public interface VegReceiveMapper extends BaseMapperPlus<VegReceive, VegReceive>
           FROM t_warehouse_product_outsource_trace t
           JOIN t_warehouse_product_info o
                  ON o.id = t.product_id AND o.tenant_id = '1001' AND o.del_flag = '0'
-                AND o.belong_type = 'vegetable' AND o.is_buy_out = 1
+                AND o.belong_type IN ('vegetable', 'dry_good') AND o.product_type = 1 AND o.is_buy_out = 1
           JOIN t_warehouse_product_info m
                  ON m.id = t.material_product_id AND m.tenant_id = '1001' AND m.del_flag = '0'
-                AND m.belong_type = 'vegetable' AND m.product_attr = 2
+                AND m.belong_type IN ('vegetable', 'dry_good') AND m.product_type = 1 AND m.product_attr = 2
           JOIN t_warehouse_stock_flow f
                  ON f.product_id = m.id AND f.tenant_id = '1001' AND f.del_flag = '0'
                 AND f.inout_type = 'OT' AND f.plot_id IS NOT NULL AND f.third_phase = 0

@@ -590,7 +590,7 @@ class FarmRecordsServiceImplTest {
 
     @Test
     void lifecycleTypesCannotBeSubmittedThroughGrow() {
-        for (String type : List.of("sowing", "planting", "harvest_start", "harvest_end", "harvest")) {
+        for (String type : List.of("sowing", "planting", "transplanting", "harvest_start", "harvest_end", "harvest")) {
             GrowRecordBo single = new GrowRecordBo();
             single.setFarmType(type);
             GrowBatchBo batch = new GrowBatchBo();

@@ -1137,6 +1137,7 @@ class StoreReturnServiceImplTest {
 
         StoreReturn unitPork = new StoreReturn();
         unitPork.setId(2L);
+        unitPork.setStoreId(STORE_ID);
         unitPork.setReturnUnit(UNIT_VALUE);
         unitPork.setReturnType("unit");
         unitPork.setProductId(P_EGG);
@@ -1167,9 +1168,10 @@ class StoreReturnServiceImplTest {
         StoreReturnStoreDailyVo unit = daily.stream()
             .filter(v -> "unit".equals(v.getReturnType())).findFirst().orElseThrow();
         assertThat(unit.getStoreId()).isNull();
-        // 甲方 row213 第 5 条：「退回门店为选择的退回单位**名称**」。库里 return_unit 存的是字典 **value**
-        // （出库去向那套值是拼音，如 yejiazhuang_cun），直接下发会让整列显示拼音码。
-        assertThat(unit.getStoreName()).as("「退回门店」列必须换成字典 label").isEqualTo("矿山");
+        assertThat(unit.getStoreName()).isNull();
+        assertThat(unit.getReturnUnitName()).isEqualTo("矿山");
+        assertThat(daily).filteredOn(v -> "store".equals(v.getReturnType()))
+            .allSatisfy(v -> assertThat(v.getReturnUnitName()).isNull());
         assertThat(unit.getReturnUnit()).as("returnUnit 仍是 value —— 抽屉要拿它当查询键定位这张单")
             .isEqualTo(UNIT_VALUE);
         assertThat(unit.getReturnStatus()).isEqualTo("received");

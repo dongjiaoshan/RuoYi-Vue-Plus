@@ -396,7 +396,7 @@ class PlantPlanServiceImplTest {
         assertThat(service.finishPlant(bo)).isEqualTo(1);
         verify(lifecycleRecords).record(any(PlantDetails.class), eq("sowing"), eq(bo.getSowDate()),
             eq(List.of(7L, 8L)), isNull(), isNull());
-        verify(lifecycleRecords).record(any(PlantDetails.class), eq("planting"), eq(bo.getEndActualdate()),
+        verify(lifecycleRecords).record(any(PlantDetails.class), eq("transplanting"), eq(bo.getEndActualdate()),
             eq(List.of(7L, 8L)), isNull(), isNull());
     }
 
@@ -407,6 +407,7 @@ class PlantPlanServiceImplTest {
         verify(lifecycleRecords).record(any(PlantDetails.class), eq("sowing"), eq(bo.getEndActualdate()),
             eq(List.of(7L, 8L)), isNull(), isNull());
         verify(lifecycleRecords, never()).record(any(), eq("planting"), any(), any(), any(), any());
+        verify(lifecycleRecords, never()).record(any(), eq("transplanting"), any(), any(), any(), any());
     }
 
     @Test

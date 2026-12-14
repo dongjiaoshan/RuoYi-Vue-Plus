@@ -279,7 +279,7 @@ class FarmCycleCalculatorTest {
         var missingPlanting = detail(2, 10, 5);
         missingPlanting.setTransplantAdjusted(1);
         var ordinary = detail(3, 20, 5);
-        var rows = List.of(record(90, "planting", 15, 10L, 4L),
+        var rows = List.of(record(90, "transplanting", 15, 10L, 4L),
             record(91, "planting", 3, 10L, 99L),
             record(92, "sowing", 2, 10L, 2L));
 

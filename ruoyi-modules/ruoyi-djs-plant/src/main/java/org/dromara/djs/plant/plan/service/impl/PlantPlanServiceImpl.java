@@ -1721,7 +1721,8 @@ public class PlantPlanServiceImpl extends DjsBaseServiceImpl<PlantPlanMapper, Pl
                     nursery ? plantDate : bo.getSowDate(), teams, null, null);
             }
             if (!needsTransplant || !nursery) {
-                lifecycleRecords.record(detail, FarmLifecycleRecordService.PLANTING, plantDate, teams, null, null);
+                String type = needsTransplant ? FarmLifecycleRecordService.TRANSPLANTING : FarmLifecycleRecordService.PLANTING;
+                lifecycleRecords.record(detail, type, plantDate, teams, null, null);
             }
         }
 

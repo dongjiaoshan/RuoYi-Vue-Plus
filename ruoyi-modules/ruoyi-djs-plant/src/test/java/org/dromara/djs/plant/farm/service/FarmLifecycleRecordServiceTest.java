@@ -91,7 +91,7 @@ class FarmLifecycleRecordServiceTest {
     @Test
     void adjustingTwoDatesProtectsSowingAndUpdatesBothTeamLinks() {
         var sowing = row(12, "sowing", 5);
-        var planting = row(13, "planting", 8);
+        var planting = row(13, "transplanting", 8);
         when(records.selectList(any())).thenReturn(List.of(sowing, planting));
         assertThatThrownBy(() -> service.adjustPlanting(8L, LocalDate.of(2026, 6, 4), List.of(5L)))
             .isInstanceOf(ServiceException.class).hasMessage("种植日期不能早于播种日期");

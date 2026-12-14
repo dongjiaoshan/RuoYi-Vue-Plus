@@ -397,6 +397,9 @@ public class StoreDemandAppletServiceImpl implements IStoreDemandAppletService {
             .eq(ProductInfo::getProductType, PRODUCT_TYPE_SELF_PRODUCED)
             .and(w -> w.in(ProductInfo::getBelongType, BELONG_WHITE_BAR, BELONG_GIFT_BOX)
                 .or().eq(ProductInfo::getProductAttr, PRODUCT_ATTR_FINISHED))
+            .and(w -> w.ne(ProductInfo::getProductAttr, PRODUCT_ATTR_FINISHED)
+                .or().isNull(ProductInfo::getProductAttr)
+                .or().eq(ProductInfo::getAllowStoreOrder, 1))
             .and(StringUtils.isNotBlank(keyword), w -> w
                 .like(ProductInfo::getProductName, LikeEscape.escape(keyword))
                 .or().like(ProductInfo::getProductAlias, LikeEscape.escape(keyword)))

@@ -37,6 +37,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -807,10 +808,16 @@ class ProductInfoServiceImplTest {
             ((ProductInfo) inv.getArgument(0)).setId(40001L);
             return 1;
         });
+        ProductInfo dryMaterial = vegMaterial(50002L, "干香菇");
+        dryMaterial.setBelongType("dry_good");
         when(productInfoMapper.selectByIds(List.of(50001L, 50002L)))
-            .thenReturn(List.of(vegMaterial(50001L, "红薯"), vegMaterial(50002L, "紫薯")));
+            .thenReturn(List.of(vegMaterial(50001L, "红薯"), dryMaterial));
 
-        service.insertByBo(outsourceVegBo(50001L, 50002L, 50001L, null));
+        ProductInfoBo bo = outsourceVegBo(50001L, 50002L, 50001L, null);
+        bo.setBelongType("dry_good");
+        service.insertByBo(bo);
+
+        verify(productInfoMapper).insert(argThat((ProductInfo product) -> product.getAllowStoreOrder() == 1));
 
         ArgumentCaptor<ProductOutsourceTrace> row = ArgumentCaptor.forClass(ProductOutsourceTrace.class);
         verify(outsourceTraceMapper, times(2)).insert(row.capture());
@@ -852,7 +859,7 @@ class ProductInfoServiceImplTest {
         stubExistingOutsourceVeg();
         ProductInfoBo bo = updateBo(50001L);
         bo.setIsBuyOut(null);
-        bo.setBelongType("dry_good");
+        bo.setBelongType("pork");
 
         service.updateByBo(bo);
 
@@ -900,7 +907,7 @@ class ProductInfoServiceImplTest {
     }
 
     @Test
-    @DisplayName("追溯配置·非果蔬原料（成品 / 猪肉 / 外购商品 / 已删）被拒，主表和配置都不写")
+    @DisplayName("追溯配置·不合规原料（成品 / 猪肉 / 外购商品 / 已删）被拒，主表和配置都不写")
     void testOutsourceTrace_RejectsNonVegRawMaterial() {
         stubExistingOutsourceVeg();
         ProductInfo finished = vegMaterial(50001L, "红薯礼包");
@@ -916,7 +923,7 @@ class ProductInfoServiceImplTest {
 
             assertThatThrownBy(() -> service.updateByBo(updateBo(50001L)))
                 .isInstanceOf(ServiceException.class)
-                .hasMessageContaining("果蔬类原材料");
+                .hasMessageContaining("果蔬或干货类原材料");
         }
         assertThatThrownBy(() -> service.insertByBo(outsourceVegBo(50001L)))
             .isInstanceOf(ServiceException.class);

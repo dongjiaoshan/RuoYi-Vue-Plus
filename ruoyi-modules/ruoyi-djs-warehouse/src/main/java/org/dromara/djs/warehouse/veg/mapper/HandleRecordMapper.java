@@ -107,7 +107,7 @@ public interface HandleRecordMapper extends BaseMapperPlus<HandleRecord, HandleR
         SELECT DATE_FORMAT(a.create_time, '%Y-%m-%d %H:%i:%s') AS recordTime,
                DATE_FORMAT(a.activity_date, '%Y-%m-%d') AS pickDate,
                ci.crop_name       AS cropName,
-               NULL               AS productName,
+               ap.product_name    AS productName,
                p2.plot_code       AS plotCode,
                '2'                AS statSource,
                a.daily_weight     AS pickWeight,
@@ -135,6 +135,9 @@ public interface HandleRecordMapper extends BaseMapperPlus<HandleRecord, HandleR
                  ON ci.id = a.crop_id AND ci.del_flag = '0' AND ci.tenant_id = '1001'
           LEFT JOIN t_plant_plot_info p2
                  ON p2.id = a.plot_id AND p2.del_flag = '0' AND p2.tenant_id = '1001'
+          LEFT JOIN t_warehouse_product_info ap
+                 ON ap.id = a.product_id AND ap.del_flag = '0' AND ap.tenant_id = '1001'
+                AND p2.plot_code IS NOT NULL AND a.pick_dest <> 'sale'
          WHERE a.del_flag = '0'
            AND a.tenant_id = '1001'
            AND a.pick_dest IS NOT NULL

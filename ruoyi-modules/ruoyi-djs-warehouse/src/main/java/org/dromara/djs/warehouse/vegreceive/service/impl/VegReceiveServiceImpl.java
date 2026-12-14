@@ -686,7 +686,7 @@ public class VegReceiveServiceImpl implements IVegReceiveService {
     /**
      * 外购溯源码（地块）写入前校验（row101）：没选直接放行；选了则不能同时填耳号，且地块必须在候选里。
      *
-     * <p>候选查询本身带「支持外购的果蔬产品 + 已配置原材料」条件，乱传产品或地块一次挡住。</p>
+     * <p>候选查询本身带「支持外购的果蔬或干货产品 + 已配置原材料」条件，乱传产品或地块一次挡住。</p>
      */
     private void requirePurchaseTracePlot(Long productId, Long plotId, String earNo) {
         if (plotId == null) {

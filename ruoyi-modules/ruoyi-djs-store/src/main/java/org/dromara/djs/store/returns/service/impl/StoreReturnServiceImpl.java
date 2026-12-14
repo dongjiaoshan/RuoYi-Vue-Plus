@@ -1690,9 +1690,6 @@ public class StoreReturnServiceImpl
         Set<Long> storeIds = byGroup.values().stream()
             .map(g -> g.get(0).getStoreId()).filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, String> storeNames = storeNameMap(new ArrayList<>(storeIds));
-        // 单位退回的 return_unit 存的是**字典 value**（如 yejiazhuang_cun），甲方要的「退回门店」列是
-        // **名称**（叶家庄村）。存 value、展示换 label：客户在字典里改名后列表跟着变，历史行不用回刷。
-        // ⚠️ getAllDictByDictType 返的是 value → label，别反着取。
         Map<String, String> unitLabels = dictService.getAllDictByDictType(DICT_RETURN_UNIT);
         // row57：重量三列只算按重量计（kg）行，份数产品单独归「非重量产品退回重量」。
         // row15：份数产品里**只有原材料单位 = kg 的**才累加（它的 received_weight 才是重量）。
@@ -1710,11 +1707,9 @@ public class StoreReturnServiceImpl
             vo.setReturnDate(any.getReturnDate().toLocalDate());
             vo.setReturnType(unitType ? RETURN_TYPE_UNIT : RETURN_TYPE_STORE);
             vo.setReturnUnit(unitType ? any.getReturnUnit() : null);
-            vo.setStoreId(any.getStoreId());
-            // 「退回门店」列：单位退回展示退回单位名（甲方 row213 第 5 条），门店退回展示门店名。
-            // 两处同源回填，旧「仓库退回记录」页也不会因为多出单位退回而显示空门店。
-            vo.setStoreName(unitType ? unitLabel(unitLabels, any.getReturnUnit())
-                : storeNames.get(any.getStoreId()));
+            vo.setStoreId(unitType ? null : any.getStoreId());
+            vo.setStoreName(unitType ? null : storeNames.get(any.getStoreId()));
+            vo.setReturnUnitName(unitType ? unitLabel(unitLabels, any.getReturnUnit()) : null);
             // 三类品类数（甲方 row213 第 3 条）：**后端算**，前端 filter 当前页在分页/导出时必错。
             // 分流口径复用 returnTabOf，与 mp 退回操作三个 tab 同一份，不另写一套。
             Set<Long> porkIds = new LinkedHashSet<>();
@@ -2941,9 +2936,10 @@ public class StoreReturnServiceImpl
                 StoreReturn::getReturnStatus, q.getReturnStatus())
             .eq(StringUtils.isNotBlank(q.getReturnDirection()),
                 StoreReturn::getReturnDirection, q.getReturnDirection())
-            // STR-RETURN-OPS-001：退回类型 / 退回单位两维下推。
             .eq(StringUtils.isNotBlank(q.getReturnType()), StoreReturn::getReturnType, q.getReturnType())
-            .eq(StringUtils.isNotBlank(q.getReturnUnit()), StoreReturn::getReturnUnit, q.getReturnUnit())
+            .and(StringUtils.isNotBlank(q.getReturnUnit()), owner -> owner
+                .eq(StoreReturn::getReturnType, RETURN_TYPE_UNIT)
+                .eq(StoreReturn::getReturnUnit, q.getReturnUnit()))
             .and(hasStoreFilter, w2 -> w2.isNull(StoreReturn::getReturnType)
                 .or().ne(StoreReturn::getReturnType, RETURN_TYPE_UNIT))
             .ge(q.getReturnDateFrom() != null, StoreReturn::getReturnDate,

@@ -17,6 +17,7 @@ import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.djs.common.base.DjsBaseServiceImpl;
 import org.dromara.djs.plant.farm.domain.query.FarmRecordsQuery;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.farm.service.IFarmRecordsService;
 import org.dromara.djs.plant.perf.domain.PlantWorkPerformance;
 import org.dromara.djs.plant.perf.domain.query.PlantWorkPerformanceQuery;
@@ -242,7 +243,8 @@ public class PlantWorkPerformanceServiceImpl
         farmQuery.setFarmDateEnd(month.atEndOfMonth());
         List<PerfDetailFarmExportVo> farmRows = new ArrayList<>();
         for (FarmRecordsVo record : farmRecordsService.queryList(farmQuery)) {
-            if ("sowing".equals(record.getFarmType()) || "planting".equals(record.getFarmType())) {
+            if (FarmLifecycleRecordService.SOWING.equals(record.getFarmType())
+                || FarmLifecycleRecordService.isPlantingType(record.getFarmType())) {
                 continue;
             }
             PerfDetailFarmExportVo vo = new PerfDetailFarmExportVo();
