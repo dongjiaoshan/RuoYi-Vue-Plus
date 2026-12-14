@@ -243,7 +243,9 @@
                 <include refid="flowBar"/>
                 OR (f.white_bar_id IS NULL AND NULLIF(f.white_bar_no, '') IS NULL AND f.ear_no = t.ear_no
                     AND t.marketing_count = 1 AND f.flow_date >= t.marketing_date
-                    AND (t.next_marketing_date IS NULL OR f.flow_date &lt; t.next_marketing_date))
+                    AND (t.next_marketing_date IS NULL OR f.flow_date &lt; t.next_marketing_date)
+                    -- D-0251：旧分割入口的「白条分割出库」汇总流水不扣库存、与领用整扇出库重复，追溯页不显示
+                    AND NOT (COALESCE(f.flow_type, '') = 'cut_out' AND COALESCE(f.remark, '') LIKE '白条分割出库 cut_id=%'))
             )
         LEFT JOIN t_warehouse_product_info p ON p.id = f.product_id AND p.tenant_id = f.tenant_id
         LEFT JOIN t_warehouse_location_info l ON l.id = f.warehouse_id AND l.tenant_id = f.tenant_id
