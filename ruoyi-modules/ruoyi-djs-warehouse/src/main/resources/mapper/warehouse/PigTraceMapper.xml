@@ -1,0 +1,268 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.dromara.djs.warehouse.pigtrace.mapper.PigTraceMapper">
+
+    <sql id="marketingFilter">m.tenant_id = #{tenantId} AND m.del_flag = '0' AND m.out_dest = 'slaughter'</sql>
+
+    <select id="existsMarketing" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM t_farm_pig_marketing m WHERE <include refid="marketingFilter"/> AND m.id = #{marketingId})
+    </select>
+
+    <!-- 档案按耳号与出栏时刻唯一归属。同一时刻的重复记录留在主表，但不挂仓库档案。 -->
+    <sql id="scope">
+        WITH selected_marketing AS (
+            SELECT m.id, m.tenant_id, m.ear_no, m.marketing_date, m.out_weight,
+                   (SELECT COUNT(*) FROM t_farm_pig_marketing pm
+                    WHERE pm.tenant_id = m.tenant_id AND pm.del_flag = '0' AND pm.ear_no = m.ear_no
+                      AND pm.marketing_date = m.marketing_date) AS marketing_count,
+                   (SELECT MIN(pm.marketing_date) FROM t_farm_pig_marketing pm
+                    WHERE pm.tenant_id = m.tenant_id AND pm.del_flag = '0' AND pm.ear_no = m.ear_no
+                      AND pm.marketing_date > m.marketing_date) AS next_marketing_date,
+                   (SELECT COUNT(*) FROM t_farm_pig_marketing pm
+                    WHERE pm.tenant_id = m.tenant_id AND pm.del_flag = '0' AND pm.ear_no = m.ear_no) AS lifecycle_count
+            FROM t_farm_pig_marketing m
+            WHERE <include refid="marketingFilter"/>
+            <choose>
+                <when test="_parameter.containsKey('marketingId')">
+                    AND m.id = #{marketingId}
+                </when>
+                <otherwise>
+                    AND m.marketing_date >= #{query.startTime} AND m.marketing_date &lt; #{query.endTime}
+                    <if test="query.earNo != null">AND m.ear_no = #{query.earNo}</if>
+                </otherwise>
+            </choose>
+        ), archives AS (
+            SELECT m.id, COUNT(b.id) AS archive_count, MIN(b.id) AS bar_id
+            FROM selected_marketing m
+            LEFT JOIN t_warehouse_bar_info b ON b.tenant_id = m.tenant_id AND b.del_flag = '0'
+                AND b.ear_no = m.ear_no AND b.marketing_time = m.marketing_date
+            GROUP BY m.id
+        ), pigs AS (
+            SELECT m.*, b.id AS bar_id, b.finish_time,
+                   (m.marketing_count > 1 OR a.archive_count > 1) AS archive_ambiguous
+            FROM selected_marketing m
+            JOIN archives a ON a.id = m.id
+            LEFT JOIN t_warehouse_bar_info b ON b.id = a.bar_id AND b.tenant_id = m.tenant_id
+                AND m.marketing_count = 1 AND a.archive_count = 1
+        )
+    </sql>
+
+    <!-- 半扇号可从已消费的燎毛产出恢复。只接受同租户、唯一的整猪键。 -->
+    <sql id="mappedBar">
+        (
+            SELECT MIN(i.white_bar_id) FROM t_warehouse_product_inhouse i
+            WHERE i.tenant_id = ${row}.tenant_id AND i.white_bar_no = ${row}.white_bar_no
+            HAVING COUNT(DISTINCT i.white_bar_id) = 1
+        )
+    </sql>
+
+    <sql id="flowBar">
+        (f.white_bar_id = t.bar_id OR (
+            f.white_bar_id IS NULL AND NULLIF(f.white_bar_no, '') IS NOT NULL
+            AND t.bar_id = <include refid="mappedBar"><property name="row" value="f"/></include>
+        ))
+    </sql>
+
+    <sql id="processing">
+        , burn_flows AS (
+            SELECT t.bar_id, f.tenant_id, f.product_id, f.white_bar_no, f.flow_date, f.change_quantity
+            FROM pigs t
+            JOIN t_warehouse_stock_flow f ON f.tenant_id = t.tenant_id AND f.del_flag = '0'
+                AND f.flow_type = 'slaughter_burn' AND f.inout_type = 'IN'
+                AND <include refid="flowBar"/>
+        ), reception AS (
+            SELECT bar_id, DATE(MIN(flow_date)) AS receive_date, SUM(change_quantity) AS receive_weight
+            FROM burn_flows GROUP BY bar_id
+        ), half_products AS (
+            SELECT f.bar_id, f.tenant_id, f.white_bar_no, f.product_id,
+                   COALESCE((SELECT MAX(i.product_name) FROM t_warehouse_product_inhouse i
+                             WHERE i.tenant_id = f.tenant_id AND i.white_bar_id = f.bar_id
+                               AND i.white_bar_no = f.white_bar_no AND i.product_id = f.product_id),
+                            p.product_name) AS half_name,
+                   SUM(f.change_quantity) AS half_weight
+            FROM burn_flows f
+            JOIN t_warehouse_product_info p ON p.id = f.product_id AND p.tenant_id = f.tenant_id
+                AND p.belong_type = 'white_bar'
+            WHERE NULLIF(f.white_bar_no, '') IS NOT NULL
+            GROUP BY f.bar_id, f.tenant_id, f.white_bar_no, f.product_id, p.product_name
+        ), halves AS (
+            SELECT bar_id, tenant_id, white_bar_no, MIN(product_id) AS product_id,
+                   MIN(half_name) AS half_name, SUM(half_weight) AS half_weight
+            FROM half_products
+            GROUP BY bar_id, tenant_id, white_bar_no
+        ), half_evidence AS (
+            SELECT h.*,
+                   (SELECT c.id FROM t_warehouse_pig_cut_record c
+                    WHERE c.tenant_id = h.tenant_id AND c.white_bar_id = h.bar_id
+                      AND c.white_bar_no = h.white_bar_no AND c.del_flag = '0'
+                      AND c.out_type IN ('cut', 'ship', 'warehouse')
+                    ORDER BY c.pickup_time DESC, c.id DESC LIMIT 1) AS cut_id,
+                   (SELECT MIN(p.id) FROM t_warehouse_product_production p
+                    WHERE p.tenant_id = h.tenant_id AND p.white_bar_no = h.white_bar_no
+                      AND (p.white_bar_id = h.bar_id OR (p.white_bar_id IS NULL AND h.bar_id =
+                        <include refid="mappedBar"><property name="row" value="p"/></include>))
+                      AND p.del_flag = '0' AND p.store_id IS NOT NULL AND COALESCE(p.deliver_dest, '') != 'warehouse_out'
+                    HAVING COUNT(*) = 1) AS shipment_id,
+                   (SELECT f.id FROM t_warehouse_stock_flow f
+                    WHERE f.tenant_id = h.tenant_id AND f.del_flag = '0'
+                      AND f.white_bar_no = h.white_bar_no AND f.product_id = h.product_id
+                      AND (f.white_bar_id = h.bar_id OR (f.white_bar_id IS NULL AND h.bar_id =
+                        <include refid="mappedBar"><property name="row" value="f"/></include>))
+                      AND f.inout_type = 'OT' AND f.flow_type = 'cut_room_out'
+                      AND NULLIF(f.stock_out_dest, '') IS NOT NULL
+                    ORDER BY f.flow_date DESC, f.id DESC LIMIT 1) AS warehouse_flow_id
+            FROM halves h
+        ), half_routes AS (
+            SELECT h.bar_id, h.tenant_id, h.white_bar_no, h.half_name, h.half_weight,
+                   COALESCE(c.out_type, CASE WHEN ship.id IS NOT NULL THEN 'ship' WHEN w.id IS NOT NULL THEN 'warehouse' END)
+                       AS destination,
+                   COALESCE(c.pickup_time, ship.produce_time, w.flow_date) AS processed_time,
+                   COALESCE(c.out_dest, CASE WHEN c.id IS NULL AND ship.id IS NULL THEN w.stock_out_dest END) AS out_dest,
+                   CASE WHEN c.out_type = 'ship' THEN c.target_store_id
+                        WHEN c.id IS NULL THEN ship.store_id END AS store_id,
+                   CASE WHEN c.out_type = 'cut' THEN c.pickup_weight END AS cut_total_weight,
+                   (c.out_type = 'cut' AND c.cut_status = 'done') AS cut_completed,
+                   CASE WHEN c.out_type = 'cut' AND c.cut_status = 'done' THEN c.cut_done_time END AS cut_completed_time,
+                   COALESCE(c.out_type IN ('ship', 'warehouse') OR (c.out_type = 'cut' AND c.cut_status = 'done'),
+                            ship.id IS NOT NULL OR w.id IS NOT NULL) AS terminal
+            FROM half_evidence h
+            LEFT JOIN t_warehouse_pig_cut_record c ON c.id = h.cut_id AND c.tenant_id = h.tenant_id
+            LEFT JOIN t_warehouse_product_production ship ON ship.id = h.shipment_id AND ship.tenant_id = h.tenant_id
+                AND c.id IS NULL AND EXISTS (
+                    SELECT 1 FROM t_warehouse_stock_flow f
+                    WHERE f.tenant_id = h.tenant_id AND f.del_flag = '0'
+                      AND f.white_bar_no = h.white_bar_no AND f.product_id = h.product_id
+                      AND (f.white_bar_id = h.bar_id OR (f.white_bar_id IS NULL AND h.bar_id =
+                        <include refid="mappedBar"><property name="row" value="f"/></include>))
+                      AND f.inout_type = 'OT' AND f.stock_out_dest = 'ship_dock'
+                )
+            LEFT JOIN t_warehouse_stock_flow w ON w.id = h.warehouse_flow_id AND w.tenant_id = h.tenant_id
+                AND c.id IS NULL AND ship.id IS NULL AND EXISTS (
+                    SELECT 1 FROM t_warehouse_location_stock s
+                    WHERE s.tenant_id = h.tenant_id AND s.del_flag = '0'
+                      AND s.white_bar_no = h.white_bar_no AND s.product_id = h.product_id
+                      AND s.product_stock = 0
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM t_warehouse_location_stock s
+                    WHERE s.tenant_id = h.tenant_id AND s.del_flag = '0'
+                      AND s.white_bar_no = h.white_bar_no AND s.product_id = h.product_id
+                      AND s.product_stock > 0
+                )
+        ), legacy_cuts AS (
+            SELECT c.*, ROW_NUMBER() OVER (PARTITION BY c.white_bar_id ORDER BY c.pickup_time DESC, c.id DESC) AS seq,
+                   COUNT(*) OVER (PARTITION BY c.white_bar_id) AS legacy_count
+            FROM pigs t
+            JOIN t_warehouse_pig_cut_record c ON c.tenant_id = t.tenant_id AND c.white_bar_id = t.bar_id
+                AND c.del_flag = '0' AND c.out_type = 'cut' AND c.is_half = 2 AND NULLIF(c.white_bar_no, '') IS NULL
+        )
+    </sql>
+
+    <select id="selectList" resultType="org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceVo">
+        <include refid="scope"/>
+        <include refid="processing"/>
+        , completion AS (
+            SELECT bar_id, COUNT(*) AS half_count, SUM(terminal) AS terminal_count, COUNT(destination) AS route_count
+            FROM half_routes GROUP BY bar_id
+        ), report AS (
+            SELECT CAST(t.id AS CHAR) AS marketing_id, DATE(t.marketing_date) AS marketing_date,
+                   t.marketing_date AS sort_time, t.id AS sort_id, t.ear_no, t.out_weight AS marketing_weight,
+                   r.receive_date, r.receive_weight, t.archive_ambiguous,
+                   (t.finish_time IS NOT NULL AND (
+                       COALESCE(h.half_count = 2 AND h.terminal_count = 2, FALSE)
+                       OR (COALESCE(c.legacy_count = 1 AND c.cut_status = 'done', FALSE)
+                           AND COALESCE(h.route_count, 0) = 0 AND COALESCE(h.half_count, 0) &lt;= 2)
+                   )) AS processed
+            FROM pigs t
+            LEFT JOIN reception r ON r.bar_id = t.bar_id
+            LEFT JOIN completion h ON h.bar_id = t.bar_id
+            LEFT JOIN legacy_cuts c ON c.white_bar_id = t.bar_id AND c.seq = 1
+        )
+        SELECT marketing_id, marketing_date, ear_no, marketing_weight, receive_date, receive_weight, processed, archive_ambiguous
+        FROM report
+        <if test="query.processed != null">WHERE report.processed = #{query.processed}</if>
+        ORDER BY sort_time DESC, sort_id DESC
+    </select>
+
+    <select id="selectWhiteBars" resultType="org.dromara.djs.warehouse.pigtrace.domain.vo.WhiteBarVo">
+        <include refid="scope"/>
+        <include refid="processing"/>
+        , detail AS (
+            SELECT h.bar_id, h.tenant_id, h.white_bar_no, h.white_bar_no AS row_key, h.half_name, h.half_weight,
+                   h.destination, h.out_dest, h.store_id, h.processed_time, h.cut_total_weight,
+                   COALESCE(h.cut_completed, FALSE) AS cut_completed, h.cut_completed_time, FALSE AS historical
+            FROM half_routes h
+            UNION ALL
+            SELECT c.white_bar_id, c.tenant_id, NULL, CONCAT('legacy-', c.id), '整猪分割（历史）', NULL,
+                   'cut', NULL, NULL, c.pickup_time, c.pickup_weight,
+                   c.cut_status = 'done', CASE WHEN c.cut_status = 'done' THEN c.cut_done_time END, TRUE
+            FROM legacy_cuts c WHERE c.seq = 1
+        )
+        SELECT d.row_key, d.half_name, d.half_weight, DATE(d.processed_time) AS processed_date,
+               d.destination, d.out_dest, CAST(d.store_id AS CHAR) AS store_id, s.store_name,
+               d.cut_total_weight, d.cut_completed, d.cut_completed_time,
+               CASE WHEN d.destination = 'cut' THEN COALESCE((
+                   SELECT SUM(f.change_quantity) FROM t_warehouse_stock_flow f
+                   WHERE f.tenant_id = d.tenant_id AND f.white_bar_id = d.bar_id AND f.del_flag = '0'
+                     AND f.inout_type = 'IN' AND f.flow_type = 'cut_out_in'
+                     AND (f.white_bar_no = d.white_bar_no OR (d.historical AND NULLIF(f.white_bar_no, '') IS NULL))
+               ), 0) END AS cut_product_weight
+        FROM detail d
+        LEFT JOIN t_md_store s ON s.tenant_id = d.tenant_id AND s.id = d.store_id
+        ORDER BY d.historical,
+                 CASE WHEN d.half_name LIKE '%左%' THEN 0 WHEN d.half_name LIKE '%右%' THEN 1 ELSE 2 END, d.row_key
+    </select>
+
+    <select id="selectStock" resultType="org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceStockVo">
+        <include refid="scope"/>
+        SELECT CAST(s.id AS CHAR) AS stock_id, s.product_name, s.product_stock AS stock_quantity,
+               s.product_unit AS unit, s.ear_no, l.location_name
+        FROM pigs t
+        JOIN t_warehouse_location_stock s ON s.tenant_id = t.tenant_id AND s.ear_no = t.ear_no
+            AND s.del_flag = '0' AND s.product_stock > 0
+        LEFT JOIN t_warehouse_location_info l ON l.id = s.location_id AND l.tenant_id = s.tenant_id
+        WHERE NOT t.archive_ambiguous AND (
+            (NULLIF(s.white_bar_no, '') IS NOT NULL
+                AND t.bar_id = <include refid="mappedBar"><property name="row" value="s"/></include>)
+            OR (NULLIF(s.white_bar_no, '') IS NULL AND t.lifecycle_count = 1)
+        )
+        ORDER BY s.id DESC
+    </select>
+
+    <select id="selectFlows" resultType="org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowVo">
+        <include refid="scope"/>
+        SELECT CAST(f.id AS CHAR) AS flow_id, f.flow_date AS flow_time,
+               p.product_name, f.inout_type, f.change_quantity AS quantity,
+               COALESCE((SELECT MAX(NULLIF(i.product_unit, '')) FROM t_warehouse_product_inhouse i
+                         WHERE i.tenant_id = f.tenant_id AND i.white_bar_id = t.bar_id
+                           AND i.white_bar_no = f.white_bar_no AND i.product_id = f.product_id), p.product_unit) AS unit,
+               l.location_name, CASE WHEN f.inout_type = 'OT' THEN f.stock_out_dest END AS out_dest, s.store_name
+        FROM pigs t
+        JOIN t_warehouse_stock_flow f ON f.tenant_id = t.tenant_id AND f.del_flag = '0'
+            AND f.inout_type IN ('IN', 'OT')
+            AND (
+                <include refid="flowBar"/>
+                OR (f.white_bar_id IS NULL AND NULLIF(f.white_bar_no, '') IS NULL AND f.ear_no = t.ear_no
+                    AND t.marketing_count = 1 AND f.flow_date >= t.marketing_date
+                    AND (t.next_marketing_date IS NULL OR f.flow_date &lt; t.next_marketing_date))
+            )
+        LEFT JOIN t_warehouse_product_info p ON p.id = f.product_id AND p.tenant_id = f.tenant_id
+        LEFT JOIN t_warehouse_location_info l ON l.id = f.warehouse_id AND l.tenant_id = f.tenant_id
+        LEFT JOIN t_warehouse_demand_manage dm ON dm.id = f.demand_id AND dm.tenant_id = f.tenant_id
+        LEFT JOIN t_md_store s ON s.tenant_id = f.tenant_id AND f.inout_type = 'OT'
+            AND s.id = COALESCE(dm.store_id, CASE WHEN f.stock_out_dest = 'ship_dock' AND <include refid="flowBar"/> THEN
+                COALESCE(
+                    (SELECT MIN(c.target_store_id) FROM t_warehouse_pig_cut_record c
+                     WHERE c.tenant_id = f.tenant_id AND c.white_bar_id = t.bar_id AND c.white_bar_no = f.white_bar_no
+                       AND c.del_flag = '0' AND c.out_type = 'ship' HAVING COUNT(*) = 1),
+                    (SELECT MIN(pr.store_id) FROM t_warehouse_product_production pr
+                     WHERE pr.tenant_id = f.tenant_id AND pr.white_bar_no = f.white_bar_no
+                       AND (pr.white_bar_id = t.bar_id OR (pr.white_bar_id IS NULL AND t.bar_id =
+                           <include refid="mappedBar"><property name="row" value="pr"/></include>))
+                       AND pr.del_flag = '0' AND pr.store_id IS NOT NULL AND COALESCE(pr.deliver_dest, '') != 'warehouse_out'
+                     HAVING COUNT(*) = 1)
+                ) END)
+        WHERE NOT t.archive_ambiguous
+        <if test="inoutType != null">AND f.inout_type = #{inoutType}</if>
+        ORDER BY f.flow_date DESC, f.id DESC
+    </select>
+</mapper>
