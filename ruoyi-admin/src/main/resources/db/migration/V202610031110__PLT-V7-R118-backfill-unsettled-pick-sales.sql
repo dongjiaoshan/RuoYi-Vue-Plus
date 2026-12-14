@@ -1,12 +1,10 @@
 -- 切换时先停用旧活动录入和地块状态写入。临时表只在本次迁移会话可见。
 SET @g3_cutover_at = NOW();
-SET @g3_cutover_day = DATE(@g3_cutover_at);
 
 START TRANSACTION;
 
 CREATE TEMPORARY TABLE g3_pick_plot ENGINE=InnoDB AS
 SELECT d.tenant_id, d.crop_id, d.id AS detail_id, d.plot_id,
-       CASE WHEN d.begin_harvestdate >= '1000-01-01' THEN d.begin_harvestdate END AS begin_day,
        COALESCE(d.actual_yield, 0) AS before_yield,
        ROW_NUMBER() OVER (PARTITION BY d.tenant_id, d.crop_id ORDER BY d.id) AS rn,
        COUNT(*) OVER (PARTITION BY d.tenant_id, d.crop_id) AS plot_count
@@ -18,7 +16,7 @@ WHERE d.del_flag = '0' AND p.del_flag = '0' AND d.crop_id IS NOT NULL
   AND COALESCE(p.plot_type, '') <> 'nursery';
 
 CREATE TEMPORARY TABLE g3_pick_batch ENGINE=InnoDB AS
-SELECT tenant_id, crop_id, COALESCE(MIN(begin_day), @g3_cutover_day) AS since_day
+SELECT tenant_id, crop_id
 FROM g3_pick_plot
 GROUP BY tenant_id, crop_id
 HAVING COUNT(*) = COUNT(DISTINCT plot_id);
@@ -30,7 +28,6 @@ JOIN g3_pick_batch b ON b.tenant_id = a.tenant_id AND b.crop_id = a.crop_id
 WHERE a.del_flag = '0' AND a.pick_dest = 'sale' AND a.plot_id IS NULL
   AND COALESCE(a.settle_round, 0) = 0 AND a.pick_weight > 0
   AND a.create_time >= '1000-01-01' AND a.create_time < @g3_cutover_at
-  AND a.activity_date >= b.since_day
   AND NOT EXISTS (SELECT 1 FROM t_plant_activity_allocation x
                    WHERE x.tenant_id = a.tenant_id AND x.activity_id = a.id AND x.del_flag = '0');
 
