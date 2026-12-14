@@ -41,6 +41,7 @@ import java.util.HashSet;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Comparator;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -225,6 +226,7 @@ public class PickPlanServiceImpl implements IPickPlanService {
         if (ids.isEmpty()) {
             return 0;
         }
+        cropMapper.lockForPick(bo.getCropId());
         // 安全校验：所有 row.id 必须属于 (plantId, cropId)，并一次性取出现有行用于「发布必填」校验
         List<PlantDetails> owned = detailsMapper.selectList(
             new LambdaQueryWrapper<PlantDetails>()
@@ -240,7 +242,7 @@ public class PickPlanServiceImpl implements IPickPlanService {
         Long updateBy = currentUserIdSafe();
         Date now = new Date();
         int updated = 0;
-        for (PickDetailAdjustBo row : bo.getRows()) {
+        for (PickDetailAdjustBo row : bo.getRows().stream().sorted(Comparator.comparing(PickDetailAdjustBo::getId)).toList()) {
             if (row.getIsPick() != null && row.getIsPick() != 1 && row.getIsPick() != 2) {
                 throw new ServiceException("is_pick 仅允许 1 或 2（明细 id=" + row.getId() + "）");
             }
@@ -366,6 +368,13 @@ public class PickPlanServiceImpl implements IPickPlanService {
             new LambdaQueryWrapper<PlantDetails>()
                 .eq(PlantDetails::getId, bo.getId())
                 .eq(PlantDetails::getDelFlag, "0"));
+        if (existing == null) {
+            throw new ServiceException("采摘明细不存在或已删除（id=" + bo.getId() + "）");
+        }
+
+        cropMapper.lockForPick(existing.getCropId());
+        existing = detailsMapper.selectOne(new LambdaQueryWrapper<PlantDetails>()
+            .eq(PlantDetails::getId, bo.getId()).last("FOR UPDATE"));
         if (existing == null) {
             throw new ServiceException("采摘明细不存在或已删除（id=" + bo.getId() + "）");
         }

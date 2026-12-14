@@ -3,6 +3,7 @@ package org.dromara.djs.warehouse.veg.service;
 import jakarta.servlet.http.HttpServletResponse;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
+import org.dromara.djs.plant.activity.service.IPlantActivityService.PickPlot;
 import org.dromara.djs.warehouse.veg.domain.bo.HandleRecordSubmitBo;
 import org.dromara.djs.warehouse.veg.domain.bo.HarvestSubmitBo;
 import org.dromara.djs.warehouse.veg.domain.bo.PickActivitySubmitBo;
@@ -93,19 +94,10 @@ public interface IVegetableHandleService {
      */
     void recordPickDestination(PickDestSubmitBo bo);
 
-    /**
-     * 采摘去向录入编排入口（DENGBO-R4 决策 A，mp 采摘活动录入弹窗，同事务）。
-     *
-     * <p>warehouse → plant 单向依赖，编排放 warehouse 侧：</p>
-     * <ol>
-     *   <li>plant：{@code IPlantActivityService.recordPickActivity}（activity per-event 行 + 非销售累加地块产量）</li>
-     *   <li>非销售去向：{@link #recordPickDestination}（按去向写仓库台账）</li>
-     * </ol>
-     *
-     * @param bo 采摘去向编排入参
-     * @return 新 activity 行 id（plant 侧）
-     */
+    /** 原始活动、产量分摊和毛菜入库的共用事务入口。 */
     Long submitPickActivity(PickActivitySubmitBo bo);
+
+    List<PickPlot> listPickActivityPlots(Long cropId);
 
     /**
      * admin 列表（分页）。

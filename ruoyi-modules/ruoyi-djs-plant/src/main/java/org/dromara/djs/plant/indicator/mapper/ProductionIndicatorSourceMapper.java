@@ -106,7 +106,7 @@ public interface ProductionIndicatorSourceMapper {
         """)
     List<DockReceipt> selectDockReceipts(@Param("tenantId") String tenantId, @Param("until") LocalDate until);
 
-    /** 同一笔称重多班组平摊，采摘活动未指定班组时用同地块同作物的采收班组。 */
+    /** 同笔称重或活动按班组分摊。历史活动无直接班组时沿用地块采收班组。 */
     @Select("""
         SELECT x.pick_date, x.team_id,
                SUM(x.weight * COALESCE(price.perf_price, 0) * x.perf_percent / (100 * x.team_count))
@@ -125,8 +125,15 @@ public interface ProductionIndicatorSourceMapper {
              WHERE r.tenant_id = #{tenantId} AND r.del_flag = '0' AND r.record_type = 1
                AND r.record_weight > 0 AND r.handle_time >= #{from} AND r.handle_time < #{until}
             UNION ALL
-            SELECT a.activity_date, a.crop_id, a.product_id, a.daily_weight, at.team_id, at.team_count, 100, 0
+            SELECT a.activity_date, a.crop_id, a.product_id,
+                   CASE WHEN state.allocated THEN COALESCE(a.pick_weight, a.daily_weight) ELSE a.daily_weight END,
+                   at.team_id, at.team_count,
+                   CASE WHEN state.allocated THEN COALESCE(a.perf_percent, 100) ELSE 100 END, 0
               FROM t_plant_plant_activity a
+              JOIN LATERAL (
+                  SELECT EXISTS (SELECT 1 FROM t_plant_activity_allocation x
+                                  WHERE x.tenant_id = a.tenant_id AND x.activity_id = a.id AND x.del_flag = '0') AS allocated
+              ) state ON TRUE
               JOIN LATERAL (
                   SELECT teams.team_id, teams.priority, MIN(teams.priority) OVER () AS preferred_priority,
                          COUNT(*) OVER (PARTITION BY teams.priority) AS team_count
@@ -139,7 +146,7 @@ public interface ProductionIndicatorSourceMapper {
                         FROM t_plant_plant_details d
                         JOIN t_plant_details_team dt ON dt.detail_id = d.id AND dt.role = 'harvest'
                              AND dt.tenant_id = #{tenantId} AND dt.del_flag = '0'
-                       WHERE d.plot_id = a.plot_id AND d.crop_id = a.crop_id
+                       WHERE NOT state.allocated AND d.plot_id = a.plot_id AND d.crop_id = a.crop_id
                          AND d.tenant_id = #{tenantId} AND d.del_flag = '0'
                     ) teams
               ) at ON at.priority = at.preferred_priority

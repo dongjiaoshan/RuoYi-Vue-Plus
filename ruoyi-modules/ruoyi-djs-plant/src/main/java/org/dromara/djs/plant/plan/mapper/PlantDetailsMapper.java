@@ -1,6 +1,11 @@
 package org.dromara.djs.plant.plan.mapper;
 
+import com.baomidou.mybatisplus.annotation.InterceptorIgnore;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Update;
+import org.dromara.djs.plant.activity.service.IPlantActivityService.PickPlot;
+
+import java.math.BigDecimal;
 import org.apache.ibatis.annotations.Select;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
@@ -21,6 +26,34 @@ import java.util.Map;
  * @since PLT-PLAN-001
  */
 public interface PlantDetailsMapper extends BaseMapperPlus<PlantDetails, PlantDetailsVo> {
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+        <script>
+        SELECT d.id AS detailId, d.plot_id AS plotId, p.plot_code AS plotCode
+          FROM t_plant_plant_details d
+          JOIN t_plant_plot_info p ON p.id = d.plot_id AND p.tenant_id = d.tenant_id AND p.del_flag = '0'
+         WHERE d.tenant_id = #{tenantId} AND d.crop_id = #{cropId} AND d.del_flag = '0'
+           AND d.is_pick = 1 AND d.harvest_status = 'picking' AND d.plant_status = 'completed'
+           AND d.rotated_at IS NULL AND p.plot_status IN (2, 3)
+           AND COALESCE(p.plot_type, '') != 'nursery'
+         ORDER BY d.id ASC
+         <if test="lock">FOR UPDATE</if>
+        </script>
+        """)
+    List<PickPlot> selectActivePickPlots(@Param("tenantId") String tenantId, @Param("cropId") Long cropId,
+                                         @Param("lock") boolean lock);
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Update("""
+        UPDATE t_plant_plant_details
+           SET actual_yield = COALESCE(actual_yield, 0) + #{kg}, update_time = NOW(), update_by = #{userId}
+         WHERE tenant_id = #{tenantId} AND id = #{detailId} AND del_flag = '0'
+           AND COALESCE(actual_yield, 0) + #{kg} <= 999999999.999
+        """)
+    int addActivityYield(@Param("tenantId") String tenantId, @Param("detailId") Long detailId,
+                         @Param("kg") BigDecimal kg, @Param("userId") Long userId);
+
 
     /**
      * 当月播种任务「明细级」列表（FIX-PLANT-SEED-001，mp 作物种植详情页逐块开工用）。

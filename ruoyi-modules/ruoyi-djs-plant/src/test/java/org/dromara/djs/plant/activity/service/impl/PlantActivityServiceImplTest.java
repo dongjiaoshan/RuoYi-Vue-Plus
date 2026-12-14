@@ -1,163 +1,142 @@
 package org.dromara.djs.plant.activity.service.impl;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.dromara.common.core.exception.ServiceException;
-import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.djs.plant.activity.domain.PlantActivity;
+import org.dromara.djs.plant.activity.domain.PlantActivityAllocation;
 import org.dromara.djs.plant.activity.domain.bo.PickActivityRecordBo;
+import org.dromara.djs.plant.activity.mapper.PlantActivityAllocationMapper;
 import org.dromara.djs.plant.activity.mapper.PlantActivityMapper;
-import org.dromara.djs.plant.plan.domain.PlantDetails;
+import org.dromara.djs.plant.activity.service.IPlantActivityService.PickPlot;
+import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.plan.mapper.PlantDetailsMapper;
-import org.junit.jupiter.api.BeforeAll;
+import org.dromara.djs.plant.team.service.PlantTeamLinkService;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.api.MethodOrderer;
-import org.junit.jupiter.api.TestMethodOrder;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.mockito.junit.jupiter.MockitoSettings;
-import org.mockito.quality.Strictness;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.never;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/**
- * 采摘活动 Service 单测（DENGBO-R4 采摘去向）：recordPickActivity 销售/非销售 happy path。
- *
- * @author djs
- */
 @Tag("local")
 @Tag("dev")
 @ExtendWith(MockitoExtension.class)
-@MockitoSettings(strictness = Strictness.LENIENT)
-@TestMethodOrder(MethodOrderer.MethodName.class)
 class PlantActivityServiceImplTest {
 
+    private static final String TENANT = "1001";
+
     @Mock
-    private PlantActivityMapper baseMapper;
+    private PlantActivityMapper activityMapper;
     @Mock
-    private org.dromara.djs.plant.crop.service.ICropProductService cropProductService;
+    private CropInfoMapper cropMapper;
     @Mock
-    private PlantDetailsMapper plantDetailsMapper;
+    private PlantDetailsMapper detailsMapper;
     @Mock
-    private org.dromara.djs.plant.plot.mapper.PlotInfoMapper plotInfoMapper;
+    private PlantActivityAllocationMapper allocationMapper;
     @Mock
-    private org.dromara.djs.plant.team.service.PlantTeamLinkService teamLinkService;
+    private PlantTeamLinkService teamLinkService;
 
     private PlantActivityServiceImpl service;
 
-    /**
-     * MyBatis-Plus entity cache 预热：service 内 LambdaQueryWrapper/UpdateWrapper 在 mock 路径下
-     * 也会触发 TableInfoHelper.getTableInfo() 解析列名，必须先注册 entity。
-     */
-    @BeforeAll
-    static void initMpEntityCache() {
-        MybatisConfiguration cfg = new MybatisConfiguration();
-        MapperBuilderAssistant assistant = new MapperBuilderAssistant(cfg, "");
-        assistant.setCurrentNamespace("test");
-        TableInfoHelper.initTableInfo(assistant, PlantActivity.class);
-        TableInfoHelper.initTableInfo(assistant, PlantDetails.class);
-    }
-
     @BeforeEach
     void setUp() {
-        service = new PlantActivityServiceImpl(baseMapper, cropProductService, plantDetailsMapper, plotInfoMapper, teamLinkService);
+        service = new PlantActivityServiceImpl(activityMapper, cropMapper, detailsMapper, allocationMapper, teamLinkService);
     }
 
     @Test
-    @DisplayName("非销售去向：写 activity 行 + 累加所选地块产量")
-    void recordPickActivity_nonSale_accumulatesPlotYield() {
-        // 作物主产品解析出 product_id
-        when(cropProductService.primaryProductId(10L)).thenReturn(200L);
+    void saleStoresOneActivityAndAssignsRemainderToLastDetail() {
+        preparePlots();
+        when(detailsMapper.addActivityYield(eq(TENANT), any(), any(), eq(88L))).thenReturn(1);
 
-        // 定位到一行 plant_details（actual_yield 现 5.0），先命中未结束种植查询
-        PlantDetails detail = new PlantDetails();
-        detail.setId(99L);
-        detail.setActualYield(new BigDecimal("5.000"));
-        when(plantDetailsMapper.selectOne(any())).thenReturn(detail);
+        assertThat(service.recordPickActivity(activity("sale", "10.001"))).isEqualTo(20L);
 
-        PickActivityRecordBo bo = new PickActivityRecordBo();
-        bo.setCropId(10L);
-        bo.setActivityDate(LocalDate.of(2026, 6, 30));
-        bo.setPickWeight(new BigDecimal("3.000"));
-        bo.setPickDest("veg_fresh");
-        bo.setPlotId(7L);
-        bo.setRecorderId(88L);
+        var ordered = inOrder(cropMapper, detailsMapper, activityMapper);
+        ordered.verify(cropMapper).lockForPick(10L);
+        ordered.verify(detailsMapper).selectActivePickPlots(TENANT, 10L, true);
+        var activity = ArgumentCaptor.forClass(PlantActivity.class);
+        ordered.verify(activityMapper).insert(activity.capture());
+        assertThat(activity.getValue().getPickWeight()).isEqualByComparingTo("10.001");
+        assertThat(activity.getValue().getPlotId()).isNull();
+        assertThat(activity.getValue().getProductId()).isEqualTo(77L);
+        assertThat(activity.getValue().getPerfPercent()).isZero();
 
-        try (MockedStatic<LoginHelper> login = mockStatic(LoginHelper.class)) {
-            login.when(LoginHelper::getUserId).thenReturn(88L);
-
-            ArgumentCaptor<PlantActivity> insertCap = ArgumentCaptor.forClass(PlantActivity.class);
-            service.recordPickActivity(bo);
-
-            // 1. 插入 per-event 行，去向/地块/产品/记录人正确
-            verify(baseMapper).insert(insertCap.capture());
-            PlantActivity inserted = insertCap.getValue();
-            assertEquals("veg_fresh", inserted.getPickDest());
-            assertEquals(7L, inserted.getPlotId());
-            assertEquals(200L, inserted.getProductId());
-            assertEquals(88L, inserted.getRecorderId());
-            assertEquals(new BigDecimal("3.000"), inserted.getPickWeight());
-            assertEquals(new BigDecimal("3.000"), inserted.getDailyWeight());
-
-            // 2. 累加地块产量 5.0 + 3.0 = 8.0（走 update）
-            verify(plantDetailsMapper, times(1)).update(any(), any());
-        }
+        var snapshots = ArgumentCaptor.forClass(PlantActivityAllocation.class);
+        verify(allocationMapper, times(3)).insert(snapshots.capture());
+        assertThat(snapshots.getAllValues()).extracting(PlantActivityAllocation::getPlantDetailId)
+            .containsExactly(91L, 92L, 93L);
+        assertThat(snapshots.getAllValues()).extracting(PlantActivityAllocation::getAllocatedWeight)
+            .containsExactly(new BigDecimal("3.333"), new BigDecimal("3.333"), new BigDecimal("3.335"));
+        verify(teamLinkService).syncActivityTeams(20L, List.of(1L, 2L));
     }
 
     @Test
-    @DisplayName("销售去向：写 activity 行 plot_id 留空，不累加地块产量")
-    void recordPickActivity_sale_noPlotYield() {
-        when(cropProductService.primaryProductId(10L)).thenReturn(null);
+    void freshKeepsSourcePlotAndSnapshotsZeroShares() {
+        preparePlots();
+        when(detailsMapper.addActivityYield(TENANT, 93L, new BigDecimal("0.002"), 88L)).thenReturn(1);
+        PickActivityRecordBo bo = activity("veg_fresh", "0.002");
+        bo.setPlotId(8L);
 
-        PickActivityRecordBo bo = new PickActivityRecordBo();
-        bo.setCropId(10L);
-        bo.setActivityDate(LocalDate.of(2026, 6, 30));
-        bo.setPickWeight(new BigDecimal("4.000"));
-        bo.setPickDest("sale");
-        bo.setPlotId(null);
-        bo.setRecorderId(88L);
-
-        ArgumentCaptor<PlantActivity> insertCap = ArgumentCaptor.forClass(PlantActivity.class);
         service.recordPickActivity(bo);
 
-        verify(baseMapper).insert(insertCap.capture());
-        PlantActivity inserted = insertCap.getValue();
-        assertEquals("sale", inserted.getPickDest());
-        assertNull(inserted.getPlotId());
-        // 销售去向不分摊地块产量
-        verify(plantDetailsMapper, never()).update(any(), any());
+        var activity = ArgumentCaptor.forClass(PlantActivity.class);
+        verify(activityMapper).insert(activity.capture());
+        assertThat(activity.getValue().getPlotId()).isEqualTo(8L);
+        verify(detailsMapper, times(1)).addActivityYield(eq(TENANT), any(), any(), eq(88L));
+        var snapshots = ArgumentCaptor.forClass(PlantActivityAllocation.class);
+        verify(allocationMapper, times(3)).insert(snapshots.capture());
+        assertThat(snapshots.getAllValues()).extracting(PlantActivityAllocation::getAllocatedWeight)
+            .containsExactly(new BigDecimal("0.000"), new BigDecimal("0.000"), new BigDecimal("0.002"));
     }
 
     @Test
-    @DisplayName("非销售去向缺地块 → 抛异常")
-    void recordPickActivity_nonSale_missingPlot_throws() {
+    void noActivePlotRejectsBeforeWrites() {
+        assertThatThrownBy(() -> service.recordPickActivity(activity("sale", "10.001")))
+            .isInstanceOf(ServiceException.class).hasMessage("该作物没有采摘中的活动地块");
+        verifyNoInteractions(activityMapper, allocationMapper, teamLinkService);
+    }
+
+    @Test
+    void duplicatePlotRejectsBeforeWrites() {
+        when(detailsMapper.selectActivePickPlots(TENANT, 10L, true))
+            .thenReturn(List.of(new PickPlot(91L, 7L, "P07"), new PickPlot(92L, 7L, "P07")));
+        assertThatThrownBy(() -> service.recordPickActivity(activity("sale", "10.001")))
+            .isInstanceOf(ServiceException.class).hasMessageContaining("P07");
+        verifyNoInteractions(activityMapper, allocationMapper, teamLinkService);
+    }
+
+    private void preparePlots() {
+        when(detailsMapper.selectActivePickPlots(TENANT, 10L, true)).thenReturn(List.of(
+            new PickPlot(91L, 7L, "P07"), new PickPlot(92L, 8L, "P08"), new PickPlot(93L, 9L, "P09")));
+        when(activityMapper.insert(any(PlantActivity.class))).thenAnswer(call -> {
+            call.getArgument(0, PlantActivity.class).setId(20L);
+            return 1;
+        });
+    }
+
+    private PickActivityRecordBo activity(String dest, String kg) {
         PickActivityRecordBo bo = new PickActivityRecordBo();
         bo.setCropId(10L);
         bo.setActivityDate(LocalDate.of(2026, 6, 30));
-        bo.setPickWeight(new BigDecimal("3.000"));
-        bo.setPickDest("loss");
-        bo.setPlotId(null);
-
-        assertThrows(ServiceException.class, () -> service.recordPickActivity(bo));
-        verify(baseMapper, never()).insert(any(PlantActivity.class));
+        bo.setPickWeight(new BigDecimal(kg));
+        bo.setPickDest(dest);
+        bo.setRecorderId(88L);
+        bo.setProductId(77L);
+        bo.setPerfPercent(0);
+        bo.setTeamIds(List.of(1L, 2L));
+        return bo;
     }
-
 }

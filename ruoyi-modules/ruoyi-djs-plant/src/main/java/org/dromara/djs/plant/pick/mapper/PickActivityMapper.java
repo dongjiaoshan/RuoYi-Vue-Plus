@@ -1,6 +1,8 @@
 package org.dromara.djs.plant.pick.mapper;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import org.apache.ibatis.annotations.Param;
+import org.dromara.djs.plant.pick.domain.vo.PickActivityDetailVo;
 import org.apache.ibatis.annotations.Select;
 import org.dromara.djs.plant.pick.domain.vo.PickActivityVo;
 
@@ -51,23 +53,17 @@ public interface PickActivityMapper {
                 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
             ) AS cumulativePickWeight,
             t.sale_weight      AS saleWeight,
-            t.veg_fresh_weight AS vegFreshWeight,
-            t.platform_weight  AS platformWeight,
-            t.loss_weight      AS lossWeight,
-            t.feed_weight      AS feedWeight
+            t.veg_fresh_weight AS vegFreshWeight
           FROM (
             -- DENGBO-R4：以采摘活动 t_plant_plant_activity 按 (crop_id, activity_date) 为驱动行，
-            -- 今日采摘重量 + 去向 5 列同源聚合（天然对齐，5 列之和 = 今日采摘重量）。
+            -- 今日采摘重量含历史全部去向，销售及毛菜单列展示。
             -- 销售口径 = 显式 sale + 历史 NULL 去向（旧采摘录入无去向，视作销售）。
             SELECT
                 pa.crop_id       AS crop_id,
                 pa.activity_date AS activity_date,
                 SUM(COALESCE(pa.pick_weight, pa.daily_weight)) AS today_pick_weight,
                 COALESCE(SUM(CASE WHEN pa.pick_dest = 'sale' OR pa.pick_dest IS NULL THEN COALESCE(pa.pick_weight, pa.daily_weight) ELSE 0 END), 0) AS sale_weight,
-                COALESCE(SUM(CASE WHEN pa.pick_dest = 'veg_fresh' THEN COALESCE(pa.pick_weight, pa.daily_weight) ELSE 0 END), 0) AS veg_fresh_weight,
-                COALESCE(SUM(CASE WHEN pa.pick_dest = 'platform'  THEN COALESCE(pa.pick_weight, pa.daily_weight) ELSE 0 END), 0) AS platform_weight,
-                COALESCE(SUM(CASE WHEN pa.pick_dest = 'loss'      THEN COALESCE(pa.pick_weight, pa.daily_weight) ELSE 0 END), 0) AS loss_weight,
-                COALESCE(SUM(CASE WHEN pa.pick_dest = 'feed'      THEN COALESCE(pa.pick_weight, pa.daily_weight) ELSE 0 END), 0) AS feed_weight
+                COALESCE(SUM(CASE WHEN pa.pick_dest = 'veg_fresh' THEN COALESCE(pa.pick_weight, pa.daily_weight) ELSE 0 END), 0) AS veg_fresh_weight
               FROM t_plant_plant_activity pa
              WHERE pa.del_flag = '0'
                AND pa.tenant_id = #{tenantId}
@@ -105,4 +101,39 @@ public interface PickActivityMapper {
         @Param("cropName") String cropName,
         @Param("beginDate") LocalDate beginDate,
         @Param("endDate") LocalDate endDate);
+
+    @Select("""
+        SELECT /*+ SET_VAR(group_concat_max_len = 1048576) */ a.id,
+               DATE_FORMAT(a.create_time, '%Y-%m-%d %H:%i:%s') AS recordTime,
+               COALESCE(a.pick_weight, a.daily_weight) AS pickWeight,
+               COALESCE(a.pick_dest, 'sale') AS pickDest,
+               CASE WHEN a.pick_dest = 'veg_fresh' THEN '毛菜入库' ELSE '销售' END AS pickDestName,
+               CASE WHEN a.pick_dest = 'veg_fresh' THEN p.plot_code ELSE (
+                    SELECT GROUP_CONCAT(x.plot_code ORDER BY x.plant_detail_id SEPARATOR '、')
+                      FROM t_plant_activity_allocation x
+                     WHERE x.tenant_id = a.tenant_id AND x.activity_id = a.id AND x.del_flag = '0'
+               ) END AS plotCodes,
+               COALESCE(
+                 (SELECT GROUP_CONCAT(DISTINCT wt.team_name ORDER BY wt.team_name SEPARATOR '、')
+                    FROM t_plant_activity_team at
+                    JOIN t_plant_work_team wt
+                      ON wt.id = at.team_id AND wt.tenant_id = at.tenant_id AND wt.del_flag = '0'
+                   WHERE at.tenant_id = a.tenant_id AND at.activity_id = a.id AND at.del_flag = '0'),
+                 historical.team_name
+               ) AS teamNames,
+               a.perf_percent AS perfPercent,
+               COALESCE(CONCAT(a.perf_percent, '%'), '—') AS perfPercentText
+          FROM t_plant_plant_activity a
+          LEFT JOIN t_plant_plot_info p
+            ON p.tenant_id = a.tenant_id AND p.id = a.plot_id AND p.del_flag = '0'
+          LEFT JOIN t_plant_work_team historical
+            ON historical.tenant_id = a.tenant_id AND historical.id = a.activity_by AND historical.del_flag = '0'
+         WHERE a.tenant_id = #{tenantId} AND a.del_flag = '0'
+           AND a.crop_id = #{cropId} AND a.activity_date = #{activityDate}
+           AND (a.pick_dest IS NULL OR a.pick_dest IN ('sale', 'veg_fresh'))
+         ORDER BY a.create_time DESC, a.id DESC
+        """)
+    List<PickActivityDetailVo> selectDetails(IPage<PickActivityDetailVo> page,
+                                             @Param("tenantId") String tenantId, @Param("cropId") Long cropId,
+                                             @Param("activityDate") LocalDate activityDate);
 }

@@ -133,7 +133,7 @@ class ProductionIndicatorsMysqlTest {
         sql("""
             CREATE TEMPORARY TABLE t_plant_plant_activity (
                 id BIGINT, plot_id BIGINT, crop_id BIGINT, product_id BIGINT,
-                activity_date DATE, pick_dest VARCHAR(32), daily_weight DECIMAL(12,3),
+                activity_date DATE, pick_dest VARCHAR(32), daily_weight DECIMAL(12,3), pick_weight DECIMAL(12,3),
                 tenant_id VARCHAR(20) DEFAULT '1001', del_flag CHAR(1) DEFAULT '0')
             """);
 
@@ -198,6 +198,7 @@ class ProductionIndicatorsMysqlTest {
         applyMigration(migrations.resolve("V202609301700__PLT-STAT-V12-event-indicators.sql"));
         applyMigration(migrations.resolve("V202609301800__PLT-STAT-V12-plot-daily-snapshot.sql"));
         applyMigration(migrations.resolve("V202610011210__PLT-STAT-EXPORT-picking-snapshot.sql"));
+        applyMigration(migrations.resolve("V202610031100__PLT-V7-R118-pick-activity-allocation.sql"));
 
         MybatisConfiguration config = new MybatisConfiguration(new Environment("local", new JdbcTransactionFactory(),
             new SingleConnectionDataSource(connection, true)));
@@ -1162,6 +1163,36 @@ class ProductionIndicatorsMysqlTest {
         var report = service.query(DAY.minusDays(1), DAY);
         assertThat(report.daily().getFirst().harvestPerformancePerPersonEstimate()).as("种植 25").isEqualByComparingTo("0");
         assertThat(report.daily().getLast().harvestPerformancePerPersonEstimate()).as("种植 25").isEqualByComparingTo("15");
+    }
+
+    @Test
+    void allocatedActivitiesUseTheirOwnPercentageAndTeams() throws Exception {
+        sql("INSERT INTO t_warehouse_product_info (id) VALUES (101)");
+        sql("INSERT INTO t_plant_crop_product (id,crop_id,product_id,perf_price) VALUES (1,111,101,3)");
+        detail(1, 1, 10, 111, 11, 1, DAY.toString(), null, null, null);
+        sql("INSERT INTO t_plant_details_team (detail_id,team_id,role) VALUES (1,81,'harvest')");
+        sql("""
+            INSERT INTO t_plant_plant_activity
+                (id,plot_id,crop_id,product_id,activity_date,pick_dest,daily_weight,pick_weight,perf_percent)
+            VALUES (1,NULL,111,101,?,'sale',10,10,50),
+                   (2,10,111,101,?,'veg_fresh',10,10,0),
+                   (3,10,111,101,?,'veg_fresh',10,10,50),
+                   (4,NULL,111,101,?,'sale',10,10,NULL)
+            """, DAY, DAY, DAY, DAY);
+        sql("INSERT INTO t_plant_activity_team (activity_id,team_id) VALUES (1,77),(1,78),(2,79),(4,80)");
+        sql("""
+            INSERT INTO t_plant_activity_allocation (id,activity_id,plant_detail_id,plot_id,allocated_weight)
+            VALUES (1,1,1,10,10),(2,2,1,10,10),(3,3,1,10,10)
+            """);
+        var source = session.getMapper(ProductionIndicatorSourceMapper.class);
+        var shares = source.selectDailyPerformance(TENANT, DAY, DAY.plusDays(1));
+        assertThat(shares).extracting(ProductionIndicatorSourceMapper.DailyPerformance::teamId)
+            .containsExactlyInAnyOrder(77L, 78L, 79L, 80L);
+        assertThat(shares).allSatisfy(share -> assertThat(share.amount()).isEqualByComparingTo(switch (share.teamId().intValue()) {
+            case 77, 78 -> "7.50";
+            case 79 -> "0";
+            default -> "30";
+        }));
     }
 
     @Test

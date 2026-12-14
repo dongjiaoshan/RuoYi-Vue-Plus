@@ -51,11 +51,13 @@ public class PlantActivity extends TenantEntity {
     /** 采摘去向（字典 {@code djs_pick_dest}：sale/veg_fresh/platform/loss/feed；NULL=历史销售）。 */
     private String pickDest;
 
-    /** DENGBO-R21/R24 销售量分摊结算轮次：0=未结算(当前批次)，&gt;0=已随第 N 次「录入完成」结算。 */
+    /** 历史销售分摊结算轮次。 */
     private Integer settleRound;
 
     /** 果蔬成品 product_id（=作物主产品解析，可空）。 */
     private Long productId;
+
+    private Integer perfPercent;
 
     /** 地块 id（{@code t_plant_plot_info.id}；非销售去向必填，销售去向为空）。 */
     private Long plotId;

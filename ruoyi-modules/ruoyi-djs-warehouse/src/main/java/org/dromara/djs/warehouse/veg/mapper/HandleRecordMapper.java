@@ -42,8 +42,7 @@ public interface HandleRecordMapper extends BaseMapperPlus<HandleRecord, HandleR
      *
      * <p>外层派生表按 statSource 精确过滤（row44 统计来源下拉）。</p>
      *
-     * <p>V6 row106「绩效百分比 / 备注」两列只有过磅支有值（{@code r.perf_percent} / {@code r.remark}
-     * 是录入弹窗当场填的）；采摘活动支没有这两个维度，NULL 占位、展示端显 '-'。</p>
+     * <p>绩效百分比取该笔过磅或活动流水，备注取过磅流水。</p>
      */
     String PICK_DETAIL_SQL = """
         SELECT t.recordTime, t.pickDate, t.cropName, t.productName, t.plotCode, t.statSource, t.pickWeight,
@@ -111,7 +110,7 @@ public interface HandleRecordMapper extends BaseMapperPlus<HandleRecord, HandleR
                p2.plot_code       AS plotCode,
                '2'                AS statSource,
                a.daily_weight     AS pickWeight,
-               NULL               AS perfPercent,
+               a.perf_percent     AS perfPercent,
                NULL               AS remark,
                NULL               AS teamId,
                COALESCE(
@@ -137,7 +136,7 @@ public interface HandleRecordMapper extends BaseMapperPlus<HandleRecord, HandleR
                  ON p2.id = a.plot_id AND p2.del_flag = '0' AND p2.tenant_id = '1001'
           LEFT JOIN t_warehouse_product_info ap
                  ON ap.id = a.product_id AND ap.del_flag = '0' AND ap.tenant_id = '1001'
-                AND p2.plot_code IS NOT NULL AND a.pick_dest <> 'sale'
+                AND p2.plot_code IS NOT NULL AND a.pick_dest &lt;&gt; 'sale'
          WHERE a.del_flag = '0'
            AND a.tenant_id = '1001'
            AND a.pick_dest IS NOT NULL

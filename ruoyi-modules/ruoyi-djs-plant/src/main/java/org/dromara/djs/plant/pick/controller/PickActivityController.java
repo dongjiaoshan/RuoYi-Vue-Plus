@@ -2,6 +2,10 @@ package org.dromara.djs.plant.pick.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.constraints.NotNull;
+import org.dromara.djs.plant.pick.domain.vo.PickActivityDetailVo;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.web.bind.annotation.RequestParam;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.excel.utils.ExcelUtil;
 import org.dromara.common.log.annotation.Log;
@@ -18,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -47,5 +52,25 @@ public class PickActivityController extends BaseController {
     public void export(PickActivityQuery query, HttpServletResponse response) {
         List<PickActivityVo> list = activityService.queryList(query);
         ExcelUtil.exportExcel(list, "采摘活动", PickActivityVo.class, response);
+    }
+
+    @SaCheckPermission("djs:plant:pick:activity:list")
+    @GetMapping("/detail/list")
+    public TableDataInfo<PickActivityDetailVo> detailList(
+        @RequestParam @NotNull Long cropId,
+        @RequestParam @NotNull @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate activityDate,
+        PageQuery pageQuery) {
+        return activityService.queryDetailPage(cropId, activityDate, pageQuery);
+    }
+
+    @SaCheckPermission("djs:plant:pick:activity:list")
+    @Log(title = "种植-采摘活动详情", businessType = BusinessType.EXPORT)
+    @PostMapping("/detail/export")
+    public void detailExport(
+        @RequestParam @NotNull Long cropId,
+        @RequestParam @NotNull @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate activityDate,
+        HttpServletResponse response) {
+        List<PickActivityDetailVo> rows = activityService.queryDetails(cropId, activityDate);
+        ExcelUtil.exportExcel(rows, "采摘活动详情", PickActivityDetailVo.class, response);
     }
 }

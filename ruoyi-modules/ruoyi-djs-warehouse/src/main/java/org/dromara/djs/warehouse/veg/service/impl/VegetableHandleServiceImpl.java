@@ -1215,42 +1215,64 @@ public class VegetableHandleServiceImpl
     }
 
     @Override
+    public List<IPlantActivityService.PickPlot> listPickActivityPlots(Long cropId) {
+        return plantActivityService.listPickPlots(cropId);
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public Long submitPickActivity(PickActivitySubmitBo bo) {
-        if (bo == null) {
-            throw new ServiceException("采摘去向录入参数为空");
+        if (bo == null || bo.getCropId() == null) {
+            throw new ServiceException("作物不能为空");
+        }
+        BigDecimal weight = bo.getPickWeight();
+        if (Integer.valueOf(1).equals(bo.getFinishFlag()) && (weight == null || weight.signum() == 0)) {
+            throw new ServiceException("采摘活动已改为录入时平摊，请刷新小程序后重新录入");
+        }
+        if (weight == null || weight.signum() <= 0 || weight.stripTrailingZeros().scale() > 3
+            || weight.compareTo(new BigDecimal("999999999.999")) > 0) {
+            throw new ServiceException("采摘重量必须大于 0，最多九位整数和三位小数");
+        }
+        if (bo.getActivityDate() == null) {
+            throw new ServiceException("采摘日期不能为空");
         }
         boolean sale = "sale".equals(bo.getPickDest());
+        if (!sale && !PICK_DEST_VEG_FRESH.equals(bo.getPickDest())) {
+            throw new ServiceException("请选择销售或毛菜入库");
+        }
+        Integer percent = bo.getPerfPercent();
+        if (percent != null && (percent < 0 || percent > 100)) {
+            throw new ServiceException("绩效百分比须在 0 到 100 之间");
+        }
+        ScaleReading reading = ScaleReading.of(bo.getGrossWeight(), bo.getTareWeight(), weight);
+        Long productId = bo.getProductId() == null
+            ? resolveProductIdByCrop(bo.getCropId(), null)
+            : resolveRecordProductId(bo.getCropId(), bo.getProductId());
+        if (bo.getProductId() != null && productId == null) {
+            throw new ServiceException("所选产品不在该作物的产品配置中，请刷新后重试");
+        }
+        Long recorder = bo.getRecorderId() != null ? bo.getRecorderId() : LoginHelper.getUserId();
 
-        // 1. plant 侧：写 activity per-event 行 + 非销售去向累加所选地块产量（plant 自管 plant_details）
         PickActivityRecordBo plantBo = new PickActivityRecordBo();
         plantBo.setCropId(bo.getCropId());
         plantBo.setActivityDate(bo.getActivityDate());
-        plantBo.setPickWeight(bo.getPickWeight());
+        plantBo.setPickWeight(weight);
         plantBo.setPickDest(bo.getPickDest());
         plantBo.setPlotId(bo.getPlotId());
-        plantBo.setRecorderId(bo.getRecorderId());
-        plantBo.setFinishFlag(bo.getFinishFlag()); // DENGBO-R24 录入完成标志透传
-        plantBo.setTeamIds(bo.getTeamIds());       // row129 绩效班组多选透传（plant 侧落 junction）
+        plantBo.setRecorderId(recorder);
+        plantBo.setProductId(productId);
+        plantBo.setPerfPercent(percent);
+        plantBo.setTeamIds(bo.getTeamIds());
         Long activityId = plantActivityService.recordPickActivity(plantBo);
 
-        // 2. 非销售去向：写仓库台账（销售不写仓库库存、只进产量分摊，已在 step1 plant 侧完成行写入）
-        //    DENGBO-R24：结算-only（仅录入完成、无本次重量）→ activityId 为 null，不写任何去向台账。
-        if (activityId != null && !sale) {
-            String cropName = bo.getCropName();
-            if (cropName == null || cropName.isBlank()) {
-                CropInfo crop = cropInfoMapper.selectById(bo.getCropId());
-                cropName = crop != null ? crop.getCropName() : null;
+        if (!sale) {
+            if (productId == null) {
+                throw new ServiceException("作物未关联果蔬成品，请先在作物管理配置产出产品");
             }
-            PickDestSubmitBo destBo = new PickDestSubmitBo();
-            destBo.setCropId(bo.getCropId());
-            destBo.setCropName(cropName);
-            destBo.setPlotId(bo.getPlotId());
-            destBo.setProductId(resolveProductIdByCrop(bo.getCropId(), null));
-            destBo.setPickDest(bo.getPickDest());
-            destBo.setWeight(bo.getPickWeight());
-            destBo.setRecorderId(bo.getRecorderId());
-            recordPickDestination(destBo);
+            if (!writeFreshVegStockIn(requireFreshVegLocationId(), productId, bo.getPlotId(), bo.getCropId(),
+                null, weight, recorder, new Date(), "采摘活动毛菜入库 #" + activityId, reading)) {
+                throw new ServiceException("毛菜入库产品不存在，请刷新作物产品配置");
+            }
         }
         return activityId;
     }
@@ -1393,28 +1415,7 @@ public class VegetableHandleServiceImpl
         feedLogMapper.insert(feedLog);
     }
 
-    /**
-     * 采摘活动各去向的产品口径：<b>工人选了哪个就是哪个</b>，没选才按作物主产品兜底。
-     *
-     * <p>不能写成 {@code resolveProductIdByCrop(cropId, bo.getProductId())}：那个方法把入参当
-     * 「兜底值」，只要作物配了产品就直接返回主产品、把工人选的产品丢掉。</p>
-     *
-     * <p>⚠️ <b>这一支目前是「备而未用」</b>：唯一调用链 {@code submitPickActivity} 在构造 BO 时就写死了
-     * {@code destBo.setProductId(resolveProductIdByCrop(cropId, null))}，而 {@code PickActivitySubmitBo}
-     * 根本没有 productId 字段、mp 采摘活动录入页也没有产品选择器 —— 所以 {@code bo.getProductId()}
-     * 恒等于作物默认产品，新旧行为完全一致。也就是说：<b>采摘活动直送饲料 / 直送月台这两条路，
-     * 记的仍然是作物默认产品</b>，多产品作物在有机饲喂记录（row54）和果蔬月台分卡（row55）上依旧会
-     * 退化成作物名。要真正打通得三处一起改：BO 加字段 + mp 加产品选择 + 去掉 submitPickActivity 里的
-     * 反解覆盖 —— 那是新增能力，不在本轮范围，已留痕给甲方决定。现网 0 行受影响
-     * （现有饲喂/月台记录全部来自毛菜处理 {@code submitProcess} 那条链路，产品是对的）。</p>
-     *
-     * <p>🔴 <b>真把 productId 打通时，必须同时在这里加「产品属于该作物配置」的守门</b>
-     * （照 {@link #resolveRecordProductId} 那道，它会对不属于的选择抛 400）。理由：这条链路写出的
-     * {@code handle_record} 就是果蔬月台卡的数据源，而收货侧对不属于该作物配置的产品是硬拒的 ——
-     * 上游不把门就会造出一张点进去收不了的卡，货永久卡在月台。
-     * 现在<b>没有</b>加这道门是有意的：{@code bo.getProductId()} 眼下并非客户端输入、而是调用方自己
-     * 预解析出来的作物主产品（本就取自产品配置），对它做「必须在配置里」的校验防不到任何真实入口。</p>
-     */
+    /** 优先使用调用方已校验的产品。 */
     private Long pickProductId(PickDestSubmitBo bo) {
         return bo.getProductId() != null ? bo.getProductId() : resolveProductIdByCrop(bo.getCropId(), null);
     }

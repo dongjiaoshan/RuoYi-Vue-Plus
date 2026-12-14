@@ -88,10 +88,6 @@ class AppletPickServiceImplTest {
     private ImageUrlResolver imageUrlResolver;
     @Mock
     private org.dromara.djs.plant.team.service.PlantTeamLinkService teamLinkService;
-    /** row260：已采产量并入未结算销售量后新增的依赖（本类用例不涉未结算流水，默认返空 list）。 */
-    @Mock
-    private org.dromara.djs.plant.activity.mapper.PlantActivityMapper activityMapper;
-
     private AppletPickServiceImpl service;
 
     @BeforeAll
@@ -106,7 +102,7 @@ class AppletPickServiceImplTest {
     void setUp() {
         // farmRecordsMapper（row267 预计产量扣灾害用）：默认返空 → 无灾害记录，预计产量保持原值
         service = new AppletPickServiceImpl(detailsMapper, planMapper, plotMapper, cropMapper, teamMapper, peopleMapper,
-            lifecycleRecords, farmRecordsMapper, eventPublisher, imageUrlResolver, teamLinkService, activityMapper, idleIntervals);
+            lifecycleRecords, farmRecordsMapper, eventPublisher, imageUrlResolver, teamLinkService, idleIntervals);
     }
 
     private PlantDetails detailFixture() {

@@ -344,6 +344,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long submitRotation(RotationRecordBo bo) {
+        cropInfoMapper.lockForPick(bo.getCropId());
         FarmRecords r = new FarmRecords();
         recordFields.populate(r, "rotation", bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
             firstFarmTeam(effFarmTeams(bo.getFarmByIds(), bo.getFarmBy())),
@@ -364,6 +365,10 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             throw new ServiceException("不支持的批量农事类型: " + type);
         }
         int count = 0;
+        if (isRotation) {
+            bo.getTargets().stream().map(GrowBatchBo.PlotTarget::getCropId)
+                .filter(Objects::nonNull).distinct().sorted().forEach(cropInfoMapper::lockForPick);
+        }
         var recordNos = recordFields.allocateRecordNos(bo.getTargets().size()).iterator();
         for (GrowBatchBo.PlotTarget target : bo.getTargets()) {
             FarmRecords r = new FarmRecords();
@@ -871,13 +876,17 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
         if (!"picking".equals(bo.getPickStatus()) && !"completed".equals(bo.getPickStatus())) {
             throw new ServiceException("非法采摘状态（仅支持 picking 采摘中 / completed 采摘完成）：" + bo.getPickStatus());
         }
+        cropInfoMapper.lockForPick(bo.getCropId());
         // 定位该地块 + 作物下的采摘活动明细（本接口是「采摘活动管理」路径，只动 is_pick=1 游客活动行，
         // 不碰 is_pick=2 普通采收行——普通采收状态由 submitPick 的 pending→picking/completed CAS 独占推进）
         List<PlantDetails> details = plantDetailsMapper.selectList(
             new LambdaQueryWrapper<PlantDetails>()
                 .eq(PlantDetails::getPlotId, bo.getPlotId())
                 .eq(PlantDetails::getCropId, bo.getCropId())
-                .eq(PlantDetails::getIsPick, 1));
+                .eq(PlantDetails::getIsPick, 1)
+                .isNull(PlantDetails::getRotatedAt)
+                .orderByAsc(PlantDetails::getId)
+                .last("FOR UPDATE"));
         if (CollUtil.isEmpty(details)) {
             throw new ServiceException("该地块下无对应作物的种植明细，无法调整采摘状态");
         }
@@ -905,6 +914,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             uw.setSql("begin_harvestdate = COALESCE(begin_harvestdate, {0})", bo.getAdjustDate());
             if (toCompleted) {
                 uw.set(PlantDetails::getEndHarvestdate, bo.getAdjustDate());
+                uw.setSql("average_yield = CASE WHEN plot_area > 0 THEN ROUND(actual_yield / plot_area, 3) ELSE NULL END");
             } else {
                 // row160④：首次采摘录入（待采摘 → 采摘中）时把所选班组回写 plant_details.harvest_by，
                 // 作为「首次采摘录入班组」权威源。第二次录入（采摘中 → 采摘完成）时前端读回该班组预填并锁定，
