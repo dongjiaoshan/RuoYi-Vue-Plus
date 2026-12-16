@@ -9,6 +9,7 @@ import org.dromara.djs.plant.activity.service.IPlantActivityService;
 import org.dromara.djs.common.mapper.DjsUserExtMapper;
 import org.dromara.djs.common.encoder.IBizCodeGenerator;
 import org.dromara.djs.plant.farm.service.FarmRecordFields;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
@@ -106,8 +107,9 @@ class FarmRecordsDisasterQueryTest {
 
     @BeforeEach
     void setUp() {
+        var fields = new FarmRecordFields(mock(IBizCodeGenerator.class), plotInfoMapper, cropInfoMapper);
         service = new FarmRecordsServiceImpl(baseMapper, plotInfoMapper, plotZoneMapper, cropInfoMapper, plantDetailsMapper, teamMapper, peopleMapper, imageUrlResolver, plantActivityService, teamLinkService, plantPlanService, idleIntervals,
-            new FarmRecordFields(mock(IBizCodeGenerator.class), plotInfoMapper, cropInfoMapper), users);
+            fields, new FarmLifecycleRecordService(baseMapper, fields, teamLinkService), users);
     }
 
     private FarmRecordsVo buildDisasterVo() {

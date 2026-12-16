@@ -79,6 +79,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -581,7 +582,7 @@ class TracePublicServiceImplTest {
         assertThat(vo.getPlotRecords()).hasSize(1);
         assertThat(vo.getPlotRecords().get(0).getWorkType()).isEqualTo("transplant");
         assertThat(vo.getPlotRecords().get(0).getDetail()).isNull();
-        assertThat(vo.getPlotRecords().get(0).getOperatorName()).isEqualTo("王五");
+        assertThat(vo.getPlotRecords().get(0).getOperatorName()).isNull();
         assertThat(vo.getOrganicCerts()).hasSize(1);
         assertThat(vo.getOrganicCerts().get(0).getImageUrl()).isEqualTo("http://oss/cert-8001.jpg");
         assertThat(vo.getOrganicCerts().get(0).getCertNo()).isEqualTo("ORG-2026-001");
@@ -629,13 +630,13 @@ class TracePublicServiceImplTest {
             .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(1)).get());
         org.dromara.common.core.domain.dto.DictDataDTO d = new org.dromara.common.core.domain.dto.DictDataDTO();
         d.setDictValue("pest_control");
-        d.setDictLabel("物理除虫");
+        d.setDictLabel("病虫害防治");
         when(dictService.getDictData("djs_farm_work_type")).thenReturn(List.of(d));
 
         PublicTraceVo vo = service.getByProduceCode(VEG_CODE);
 
         assertThat(vo.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkTypeLabel)
-            .containsExactly("物理除虫", null);
+            .containsExactly("病虫害防治", null);
     }
 
     @Test
@@ -736,7 +737,7 @@ class TracePublicServiceImplTest {
     }
 
     @Test
-    void vegFarmRecordsUseCycleAndFirstHarvestWithoutChangingTimeline() {
+    void vegNonTransplantedCycleStartsAtPlantingAndEndsAtFirstHarvest() {
         LocalDate sow = LocalDate.of(2026, 7, 10);
         LocalDate timelineHarvest = LocalDate.of(2026, 8, 15);
         LocalDate harvestStart = timelineHarvest.minusDays(3);
@@ -747,10 +748,11 @@ class TracePublicServiceImplTest {
         PlantDetails detail = new PlantDetails();
         detail.setId(11L);
         detail.setCropId(MATERIAL_ID);
+        detail.setBeginActualdate(sow.minusDays(1));
         detail.setBeginHarvestdate(timelineHarvest.minusDays(1));
         when(farmCycles.findForBatch("1001", PLOT_ID, MATERIAL_ID, List.of(), batch)).thenReturn(
             new Cycle(detail, sow, null, sow.minusDays(2), harvestStart.plusDays(10), List.of(
-                farm(1, "tillage_break", sow.minusDays(2)), farm(2, "sowing", sow),
+                farm(1, "tillage_break", sow.minusDays(1)), farm(2, "planting", sow),
                 farm(3, "harvest_start", harvestStart), farm(4, "weed", harvestStart),
                 farm(5, "pest_control", harvestStart.plusDays(1)), farm(6, "rotation", harvestStart),
                 farm(7, "harvest", harvestStart), farm(8, "harvest_end", harvestStart),
@@ -759,11 +761,102 @@ class TracePublicServiceImplTest {
         PublicTraceVo result = service.getByProduceCode(VEG_CODE);
 
         assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType)
-            .containsExactly("harvest_start", "weed", "sowing", "tillage_break");
+            .containsExactly("harvest_start", "weed", "planting");
         assertThat(result.getPlotRecords()).allSatisfy(row -> assertThat(row.getDetail()).isNull());
         assertThat(result.getTimeline()).usingRecursiveComparison().isEqualTo(baseline.getTimeline());
         assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceTime)
             .contains(sow.atStartOfDay(), timelineHarvest.atStartOfDay());
+    }
+
+    @Test
+    void vegTransplantCycleUsesItsLinkedSowingAndTransplantDates() {
+        LocalDate sow = LocalDate.of(2026, 5, 1);
+        LocalDate transplant = sow.plusDays(12);
+        LocalDate harvest = sow.plusDays(40);
+        stubVegFarmBatch(transplant, harvest, harvest);
+        FarmRecords sowing = farm(2, "sowing", sow);
+        sowing.setPlantDetailId(11L);
+        FarmRecords transplanting = farm(3, "transplanting", transplant);
+        transplanting.setPlantDetailId(11L);
+        stubVegCycle(transplant.plusDays(1), harvest, 0, List.of(
+            farm(1, "tillage_break", sow.minusDays(1)), sowing, transplanting, farm(4, "harvest_start", harvest)));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceContent,
+                PublicTraceVo.TimelineNode::getTraceTime)
+            .containsExactly(tuple("pack", harvest.atTime(9, 0)), tuple("harvest", harvest.atStartOfDay()),
+                tuple("transplanting", transplant.atStartOfDay()), tuple("seed_sow", sow.atStartOfDay()));
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType)
+            .containsExactly("harvest_start", "transplanting", "sowing");
+    }
+
+    @Test
+    void vegTransplantedSeedlingsUseNurseryStartAndDestinationPlanting() {
+        LocalDate sow = LocalDate.of(2026, 5, 1);
+        LocalDate transplant = sow.plusDays(14);
+        LocalDate harvest = sow.plusDays(40);
+        stubVegFarmBatch(transplant, harvest, harvest);
+        FarmRecords planting = farm(3, "planting", transplant);
+        planting.setPlantDetailId(11L);
+        stubVegCycle(sow, harvest, 1, List.of(
+            farm(1, "tillage_break", sow.minusDays(1)), farm(2, "tillage_prepare", sow.plusDays(2)),
+            farm(5, "planting", sow.minusDays(2)), planting, farm(4, "harvest_start", harvest)));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceContent,
+                PublicTraceVo.TimelineNode::getTraceTime)
+            .containsExactly(tuple("pack", harvest.atTime(9, 0)), tuple("harvest", harvest.atStartOfDay()),
+                tuple("transplanting", transplant.atStartOfDay()), tuple("seed_sow", sow.atStartOfDay()));
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType)
+            .containsExactly("harvest_start", "planting", "tillage_prepare");
+    }
+
+    @Test
+    void vegLegacyCycleWithoutPlantingOrSowingKeepsEarlierFarmRecords() {
+        LocalDate begin = LocalDate.of(2026, 5, 15);
+        LocalDate harvest = begin.plusDays(30);
+        stubVegFarmBatch(begin, harvest, harvest);
+        stubVegCycle(begin, harvest, 0, List.of(
+            farm(1, "tillage_break", begin.minusDays(2)), farm(2, "harvest_start", harvest)));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceContent)
+            .containsExactly("pack", "harvest", "sowing");
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType)
+            .containsExactly("harvest_start", "tillage_break");
+    }
+
+    @Test
+    void vegLinkedSowingUsesDetailStartWhenTransplantRecordIsMissing() {
+        LocalDate sow = LocalDate.of(2026, 5, 1);
+        LocalDate transplant = sow.plusDays(14);
+        LocalDate harvest = sow.plusDays(40);
+        stubVegFarmBatch(transplant, harvest, harvest);
+        FarmRecords sowing = farm(2, "sowing", sow);
+        sowing.setPlantDetailId(11L);
+        stubVegCycle(transplant, harvest, 0, List.of(
+            farm(1, "sowing", sow.minusDays(1)), sowing, farm(3, "harvest_start", harvest)));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceContent,
+                PublicTraceVo.TimelineNode::getTraceTime)
+            .contains(tuple("transplanting", transplant.atStartOfDay()), tuple("seed_sow", sow.atStartOfDay()));
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getDate)
+            .containsExactly(harvest, sow);
+    }
+
+    private void stubVegCycle(LocalDate begin, LocalDate harvest, int transplantAdjusted, List<FarmRecords> records) {
+        PlantDetails detail = new PlantDetails();
+        detail.setId(11L);
+        detail.setCropId(MATERIAL_ID);
+        detail.setBeginActualdate(begin);
+        detail.setTransplantAdjusted(transplantAdjusted);
+        when(farmCycles.findForBatch("1001", PLOT_ID, MATERIAL_ID, List.of(), harvest)).thenReturn(
+            new Cycle(detail, begin, null, begin, null, records));
     }
 
     @Test

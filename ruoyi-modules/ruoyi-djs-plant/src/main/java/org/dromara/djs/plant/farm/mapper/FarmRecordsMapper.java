@@ -282,7 +282,7 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
      * 按 farm_type 聚合「当日已处理地块去重数」（FIX-PLT-MP-TILL-001 P7 dispatchSummary）。
      *
      * <p>{@code COUNT(DISTINCT plot_id) WHERE farm_date=今日 GROUP BY farm_type}——同地块当日多次记录
-     * 仍算 1 块（邓博真机定义）。12 工种统一去重，不特判 tillage。缺的工种 service 端补 0。</p>
+     * 仍算 1 块（邓博真机定义）。采摘活动的计数单独查询，缺的工种由 service 端补 0。</p>
      *
      * @param farmDate 今日（service 传入）
      * @return 每行 {@code {farmType, plotCount}}（当日 0 记录的工种不在结果中，service 补 0）
@@ -296,6 +296,19 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
          GROUP BY farm_type
         """)
     List<Map<String, Object>> selectTodayProcessedPlotCount(@Param("farmDate") java.time.LocalDate farmDate);
+
+    /** 当日发生过采摘开始或完成的活动地块数。 */
+    @Select("""
+        SELECT COUNT(DISTINCT f.plot_id)
+          FROM t_plant_farm_records f
+          JOIN t_plant_plant_details d ON d.id = f.plant_detail_id
+             AND d.tenant_id = f.tenant_id AND d.del_flag = '0' AND d.is_pick = 1
+         WHERE f.del_flag = '0'
+           AND f.tenant_id = '1001'
+           AND f.farm_date = #{farmDate}
+           AND f.farm_type IN ('harvest_start', 'harvest_end')
+        """)
+    int countTodayPickActivityPlots(@Param("farmDate") java.time.LocalDate farmDate);
 
     /**
      * 生长类工种「作物目标卡」聚合（FIX-PLT-MP-CROPSEL-001）。

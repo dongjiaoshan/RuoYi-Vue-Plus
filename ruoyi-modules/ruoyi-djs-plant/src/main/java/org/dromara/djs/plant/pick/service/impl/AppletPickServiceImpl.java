@@ -84,8 +84,7 @@ public class AppletPickServiceImpl implements IAppletPickService {
 
     /** 游客采摘活动渠道。 */
     private static final int IS_PICK_ACTIVITY = 1;
-    /** harvest_activity：采摘计划设为「采摘活动」(is_pick=1) 的采摘行为农事类型（djs_farm_work_type）。 */
-    private static final String HARVEST_FARM_TYPE = "harvest_activity";
+
     /**
      * 育苗（保育）地块类型（{@code djs_plot_type='nursery'}）：92.1 育苗地块须先移栽才进采收，
      * 采收列表卡 / 作物详情地块列表均排除此类地块（与移栽域「保育地块=移栽源」口径一致）。
@@ -126,8 +125,13 @@ public class AppletPickServiceImpl implements IAppletPickService {
         }
         boolean finish = Boolean.TRUE.equals(bo.getFinish());
         boolean activity = Integer.valueOf(IS_PICK_ACTIVITY).equals(detail.getIsPick());
-        if (!activity && "completed".equals(detail.getHarvestStatus())) {
-            throw new ServiceException("该地块已完成采摘");
+        if ("completed".equals(detail.getHarvestStatus())) {
+            if (!activity) {
+                throw new ServiceException("该地块已完成采摘");
+            }
+            if (finish) {
+                return;
+            }
         }
         if (!activity && !finish && "picking".equals(detail.getHarvestStatus())) {
             throw new ServiceException("该地块已开始采摘");
@@ -150,7 +154,8 @@ public class AppletPickServiceImpl implements IAppletPickService {
         boolean wonActivation = affected > 0;
 
         // 1. 首次采收回填 begin_harvestdate
-        if (detail.getBeginHarvestdate() == null) {
+        boolean firstHarvest = detail.getBeginHarvestdate() == null;
+        if (firstHarvest) {
             detail.setBeginHarvestdate(bo.getHarvestDate());
         }
 
@@ -201,17 +206,13 @@ public class AppletPickServiceImpl implements IAppletPickService {
 
         LocalDate harvestDate = bo.getHarvestDate();
         String proof = joinOssIds(bo.getProofOssIds());
-        if (activity) {
-            lifecycleRecords.record(detail, HARVEST_FARM_TYPE, harvestDate, effPickTeams, proof, bo.getRemark());
-        } else if (finish) {
-            if (wonActivation) {
-                lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_START,
-                    harvestDate, effPickTeams, null, null);
-            }
-            lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_END,
-                harvestDate, effPickTeams, proof, bo.getRemark());
-        } else {
+        boolean recordStart = activity ? firstHarvest : (!finish || wonActivation);
+        if (recordStart) {
             lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_START,
+                harvestDate, effPickTeams, finish ? null : proof, finish ? null : bo.getRemark());
+        }
+        if (finish) {
+            lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_END,
                 harvestDate, effPickTeams, proof, bo.getRemark());
         }
 

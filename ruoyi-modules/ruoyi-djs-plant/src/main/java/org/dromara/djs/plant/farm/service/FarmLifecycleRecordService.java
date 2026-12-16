@@ -32,10 +32,16 @@ public class FarmLifecycleRecordService {
 
     public void record(PlantDetails detail, String type, LocalDate date, List<Long> teams,
                        String proofOssIds, String remark) {
+        record(detail, type, date, teams, proofOssIds, remark, null);
+    }
+
+    public void record(PlantDetails detail, String type, LocalDate date, List<Long> teams,
+                       String proofOssIds, String remark, Long operatorUserId) {
         FarmRecords row = new FarmRecords();
         fields.populate(row, type, detail.getPlotId(), detail.getCropId(), detail.getPlantId(),
             teams.isEmpty() ? null : teams.getFirst(), date, proofOssIds, remark);
         row.setPlantDetailId(Objects.requireNonNull(detail.getId()));
+        row.setOperatorUserId(operatorUserId);
         records.insert(row);
         teamLinks.insertFarmTeams(row.getId(), teams);
     }

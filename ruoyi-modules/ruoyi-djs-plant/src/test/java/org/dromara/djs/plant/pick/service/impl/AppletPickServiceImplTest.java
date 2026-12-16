@@ -307,7 +307,7 @@ class AppletPickServiceImplTest {
     }
 
     @Test
-    void submitPickActivityKeepsHarvestActivityType() {
+    void submitPickActivityDirectCompletionRecordsBothEvents() {
         PlantDetails detail = detailFixture();
         detail.setIsPick(1);
         when(detailsMapper.selectOne(any())).thenReturn(detail);
@@ -319,7 +319,30 @@ class AppletPickServiceImplTest {
         bo.setTeamIds(List.of(8L, 9L));
         bo.setRemark("活动");
         service.submitPick(bo);
-        verify(lifecycleRecords).record(detail, "harvest_activity", bo.getHarvestDate(), List.of(8L, 9L), null, "活动");
+        var writes = org.mockito.Mockito.inOrder(lifecycleRecords);
+        writes.verify(lifecycleRecords).record(detail, "harvest_start", bo.getHarvestDate(), List.of(8L, 9L), null, null);
+        writes.verify(lifecycleRecords).record(detail, "harvest_end", bo.getHarvestDate(), List.of(8L, 9L), null, "活动");
         org.mockito.Mockito.verifyNoMoreInteractions(lifecycleRecords);
     }
+    @Test
+    void submitPickActivityDoesNotDuplicateStartOrCompletion() {
+        PlantDetails detail = detailFixture();
+        detail.setIsPick(1);
+        detail.setHarvestStatus("picking");
+        detail.setBeginHarvestdate(LocalDate.of(2026, 6, 1));
+        when(detailsMapper.selectOne(any())).thenReturn(detail);
+        PickSubmitBo bo = new PickSubmitBo();
+        bo.setDetailId(detail.getId());
+        bo.setHarvestDate(LocalDate.of(2026, 6, 2));
+
+        service.submitPick(bo);
+        verifyNoInteractions(lifecycleRecords);
+
+        bo.setFinish(true);
+        service.submitPick(bo);
+        service.submitPick(bo);
+        verify(lifecycleRecords).record(detail, "harvest_end", bo.getHarvestDate(), List.of(), null, null);
+        org.mockito.Mockito.verifyNoMoreInteractions(lifecycleRecords);
+    }
+
 }

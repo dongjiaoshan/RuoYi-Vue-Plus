@@ -33,6 +33,7 @@ import org.dromara.djs.plant.farm.domain.vo.CropZoneCountVo;
 import org.dromara.djs.plant.farm.domain.vo.FarmCropTargetCardVo;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
 import org.dromara.djs.plant.farm.mapper.FarmRecordsMapper;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.farm.service.FarmRecordFields;
 import org.dromara.djs.plant.farm.service.IFarmRecordsService;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
@@ -119,6 +120,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
     private final IPlantPlanService plantPlanService;
     private final PlotIdleIntervalService idleIntervals;
     private final FarmRecordFields recordFields;
+    private final FarmLifecycleRecordService lifecycleRecords;
     private final DjsUserExtMapper users;
 
     public FarmRecordsServiceImpl(FarmRecordsMapper baseMapper,
@@ -134,6 +136,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
                                   IPlantPlanService plantPlanService,
                                   PlotIdleIntervalService idleIntervals,
                                   FarmRecordFields recordFields,
+                                  FarmLifecycleRecordService lifecycleRecords,
                                   DjsUserExtMapper users) {
         super(baseMapper);
         this.plotInfoMapper = plotInfoMapper;
@@ -148,6 +151,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
         this.plantPlanService = plantPlanService;
         this.idleIntervals = idleIntervals;
         this.recordFields = recordFields;
+        this.lifecycleRecords = lifecycleRecords;
         this.users = users;
     }
 
@@ -897,12 +901,12 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
         List<Long> effTeams = effFarmTeams(bo.getTeamIds(), bo.getTeamId());
         // completed 方向只动未完成行（不覆写已完成行的 end_harvestdate 历史完成日期）；
         // picking 方向对全部活动行生效（completed→picking 重开是本接口的本职功能）。
-        List<Long> targetIds = details.stream()
-            .filter(d -> !toCompleted || !"completed".equals(d.getHarvestStatus()))
-            .map(PlantDetails::getId)
+        List<PlantDetails> targets = details.stream()
+            .filter(d -> !toCompleted || !HARVEST_STATUS_COMPLETED.equals(d.getHarvestStatus()))
             .toList();
         int affected = 0;
-        if (CollUtil.isNotEmpty(targetIds)) {
+        if (!targets.isEmpty()) {
+            List<Long> targetIds = targets.stream().map(PlantDetails::getId).toList();
             // 按 select 出的行 id 集合更新，与上面的定位口径严格一致
             LambdaUpdateWrapper<PlantDetails> uw = new LambdaUpdateWrapper<PlantDetails>()
                 .in(PlantDetails::getId, targetIds)
@@ -946,16 +950,16 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             idleIntervals.recordAfterPlotWrite(bo.getPlotId(), bo.getAdjustDate(), "pick_adjust");
         }
 
-        // 写一条 harvest_activity 农事记录留痕（不录重量）；row152：farm_by 写班组首值，全集另落 t_farm_records_team。
-        Long cropPlantId = details.get(0).getPlantId();
-        FarmRecords trace = new FarmRecords();
-        recordFields.populate(trace, "harvest_activity", bo.getPlotId(), bo.getCropId(), cropPlantId,
-            firstFarmTeam(effTeams), bo.getAdjustDate(), null,
-            "采摘状态调整为" + (toCompleted ? "采摘完成" : "采摘中"));
-        // 采摘人员（先选班组后从该班组成员中选）落 operator_user_id，与 farm_by(班组) 并存
-        trace.setOperatorUserId(bo.getOperatorUserId());
-        baseMapper.insert(trace);
-        applyFarmTeamLinks(trace.getId(), bo.getTeamIds(), bo.getTeamId());
+        for (PlantDetails detail : targets) {
+            if (detail.getBeginHarvestdate() == null) {
+                lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_START, bo.getAdjustDate(),
+                    effTeams, null, null, bo.getOperatorUserId());
+            }
+            if (toCompleted) {
+                lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_END, bo.getAdjustDate(),
+                    effTeams, null, null, bo.getOperatorUserId());
+            }
+        }
         return affected;
     }
 
@@ -966,7 +970,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
     @Override
     public DispatchSummaryVo dispatchSummary() {
         LocalDate today = LocalDate.now();
-        // 已处理：当日已处理地块去重数（COUNT(DISTINCT plot_id) GROUP BY farm_type），12 工种统一去重不特判
+        // 已处理：当日农事按地块去重，采摘活动取关联活动明细的采摘起止记录。
         Map<String, Integer> processedCount = new LinkedHashMap<>();
         for (String type : FARM_TYPES_12) {
             processedCount.put(type, 0);
@@ -978,6 +982,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
                 processedCount.put(type.toString(), cnt == null ? 0 : ((Number) cnt).intValue());
             }
         }
+        processedCount.put("harvest_activity", baseMapper.countTodayPickActivityPlots(today));
         // 待处理：plot_status=1 空地池（12 工种共享同一空地池）
         int idleTotal = Math.toIntExact(plotInfoMapper.selectCount(
             new LambdaQueryWrapper<PlotInfo>().eq(PlotInfo::getPlotStatus, 1)));

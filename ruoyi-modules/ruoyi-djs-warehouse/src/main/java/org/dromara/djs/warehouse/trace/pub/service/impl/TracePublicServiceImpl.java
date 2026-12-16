@@ -28,6 +28,7 @@ import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.mapper.FarmRecordsMapper;
+import org.dromara.djs.plant.farm.service.FarmCycleCalculator.Cycle;
 import org.dromara.djs.plant.farm.service.FarmCycleService;
 import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.organic.domain.CropOrganic;
@@ -118,7 +119,7 @@ public class TracePublicServiceImpl
     private static final String DEFAULT_TENANT = "1001";
 
     /** Redis 缓存 key 前缀。 */
-    private static final String CACHE_PREFIX = "trace:public:singe-v4:";
+    private static final String CACHE_PREFIX = "trace:public:singe-v5:";
 
     /** 缓存 TTL（~10min）。 */
     private static final Duration CACHE_TTL = Duration.ofMinutes(10);
@@ -761,6 +762,10 @@ public class TracePublicServiceImpl
             : List.of();
         PlantingRecord planting =
             findPlantingRecord(code.getPlotId(), code.getProductId(), batchDate, sourceCropIds);
+        String tenantId = StringUtils.isBlank(code.getTenantId()) ? DEFAULT_TENANT : code.getTenantId();
+        Long cropId = planting == null ? null : planting.getCropId();
+        Cycle cycle = farmCycles.findForBatch(tenantId, code.getPlotId(), cropId, sourceCropIds, batchDate);
+        VegCropDates cropDates = resolveVegCropDates(code, planting, batchDate, cycle);
 
         // 地块 + 片区
         if (code.getPlotId() != null) {
@@ -783,7 +788,8 @@ public class TracePublicServiceImpl
                     vo.getProduct().setPlotName(plot.getPlotCode());
                 }
             }
-            vo.setPlotRecords(toPlotRecordRows(findVegFarmRecords(code, planting, batchDate, sourceCropIds)));
+            vo.setPlotRecords(toPlotRecordRows(findVegFarmRecords(
+                code.getPlotId(), tenantId, planting, batchDate, sourceCropIds, cycle, cropDates.recordStart())));
             // 该地块历史种植作物（与农事记录并存）
             vo.setPlotCropHistory(buildPlotCropHistory(code.getPlotId()));
         } else {
@@ -791,8 +797,7 @@ public class TracePublicServiceImpl
             vo.setPlotCropHistory(new ArrayList<>());
         }
 
-        // ④ 时间轴重构成 5 节点：种植 / 采摘 / 产品生产 / 冷链发货 / 到店（row62）
-        appendVegProcessNodes(timeline, code, pack, planting, harvestInbound, batchDate);
+        appendVegProcessNodes(timeline, code, pack, planting, harvestInbound, cropDates);
 
         // 有机证书（作物认证 + 地块认证，图 ossId 解析 url）
         vo.setOrganicCerts(buildOrganicCerts(code));
@@ -899,12 +904,13 @@ public class TracePublicServiceImpl
     }
 
     /**
-     * 果蔬工序时间轴重构成 5 节点（DENGBO row62）：种植 / 采摘 / 产品生产 / 冷链发货 / 到店。
+     * 果蔬工序时间轴：种植（或播种及移栽）、采摘、产品生产、冷链发货、到店。
      *
      * <p>来源（按节点）：</p>
      * <ul>
      *   <li>种植（sowing）：种植明细 {@code plant_details.create_time}（录入时刻，DATETIME 有时分秒）近似种植完成时间；
-     *       无明细则退化种植日 {@code planting_record.plant_date}（DATE）0 点，plant_date 缺则 {@code 采摘日 − 生长天数} 反推。</li>
+     *       无明细则退化种植日 {@code planting_record.plant_date}（DATE）0 点，plant_date 缺则 {@code 采摘日 − 生长天数} 反推。
+     *       移栽茬取本茬播种和移栽日期。</li>
      *   <li>采摘（harvest）：该产品原材料在<b>生产领用那一刻所在库位</b>上最近一次<b>采摘入库</b>的流水日期
      *       {@code stock_flow.flow_date}（见 {@link #resolveHarvestInboundTime}）；无入库流水才退化回
      *       种植记录 {@code planting_record.data_date}，再无则退化采摘日
@@ -921,7 +927,7 @@ public class TracePublicServiceImpl
     private void appendVegProcessNodes(List<PublicTraceVo.TimelineNode> timeline,
                                        TraceCode code, ProductProduction pack,
                                        PlantingRecord planting, LocalDateTime harvestInbound,
-                                       LocalDate batchDate) {
+                                       VegCropDates cropDates) {
         if (timeline == null) {
             return;
         }
@@ -947,16 +953,17 @@ public class TracePublicServiceImpl
             harvestTime = atDayStart(harvestDate);
         }
 
-        // 种植（种植完成时间）：plant_date 为 DATE 无时分秒，取该地块种植明细录入时刻
-        // plant_details.create_time（DATETIME，有真实时分秒）近似；无明细或晚于采摘时间则退化种植日 0 点
-        // （保证时间轴顺序 种植 ≤ 采摘 ≤ 产品生产，不倒挂）。
-        LocalDate sowDate = resolveSowDate(code, planting, batchDate);
-        LocalDateTime sowTime = resolvePlantRecordTime(code.getPlotId(), sowDate);
-        if (sowTime == null || (harvestTime != null && sowTime.isAfter(harvestTime))) {
-            sowTime = atDayStart(sowDate);
+        if (cropDates.sowDate() != null) {
+            addProcessNode(timeline, TraceContentConst.TRANSPLANTING, atDayStart(cropDates.transplantDate()), teamName);
+            addProcessNode(timeline, TraceContentConst.SEED_SOW, atDayStart(cropDates.sowDate()), teamName);
+        } else {
+            // 种植明细录入时刻晚于采摘时，回落到种植日零点。
+            LocalDateTime plantingTime = resolvePlantRecordTime(code.getPlotId(), cropDates.plantingDate());
+            if (plantingTime == null || (harvestTime != null && plantingTime.isAfter(harvestTime))) {
+                plantingTime = atDayStart(cropDates.plantingDate());
+            }
+            addProcessNode(timeline, TraceContentConst.SOWING, plantingTime, teamName);
         }
-
-        addProcessNode(timeline, TraceContentConst.SOWING, sowTime, teamName);
         addProcessNode(timeline, TraceContentConst.HARVEST, harvestTime, teamName);
 
         // 产品生产（打包）—— 与采摘节点的上界用同一个 packTime，两处不各算一遍
@@ -994,31 +1001,72 @@ public class TracePublicServiceImpl
         return sowDate;
     }
 
-    private List<FarmRecords> findVegFarmRecords(TraceCode code, PlantingRecord planting, LocalDate batchDate,
-                                                 List<Long> sourceCropIds) {
-        String tenantId = StringUtils.isBlank(code.getTenantId()) ? DEFAULT_TENANT : code.getTenantId();
-        Long cropId = planting == null ? null : planting.getCropId();
-        var cycle = farmCycles.findForBatch(tenantId, code.getPlotId(), cropId, sourceCropIds, batchDate);
+    private record VegCropDates(LocalDate plantingDate, LocalDate sowDate, LocalDate transplantDate,
+                                LocalDate recordStart) {
+    }
+
+    private VegCropDates resolveVegCropDates(TraceCode code, PlantingRecord planting, LocalDate batchDate, Cycle cycle) {
+        if (cycle == null) {
+            LocalDate plantingDate = resolveSowDate(code, planting, batchDate);
+            return new VegCropDates(plantingDate, null, null, plantingDate);
+        }
+        PlantDetails detail = cycle.detail();
+        List<FarmRecords> records = cycle.records();
+        LocalDate sowDate = records.stream()
+            .filter(row -> FarmLifecycleRecordService.SOWING.equals(row.getFarmType()))
+            .filter(row -> detail.getId().equals(row.getPlantDetailId()))
+            .map(FarmRecords::getFarmDate).min(LocalDate::compareTo).orElse(null);
+        if (sowDate != null) {
+            LocalDate transplantDate = firstFarmDate(records, FarmLifecycleRecordService.TRANSPLANTING);
+            return new VegCropDates(null, sowDate,
+                transplantDate != null ? transplantDate : detail.getBeginActualdate(), sowDate);
+        }
+
+        LocalDate plantingRecordDate = records.stream()
+            .filter(row -> FarmLifecycleRecordService.PLANTING.equals(row.getFarmType()))
+            .filter(row -> row.getPlantDetailId() == null || detail.getId().equals(row.getPlantDetailId()))
+            .min(Comparator.comparing((FarmRecords row) -> row.getPlantDetailId() == null)
+                .thenComparing(FarmRecords::getFarmDate))
+            .map(FarmRecords::getFarmDate).orElse(null);
+        if (Integer.valueOf(1).equals(detail.getTransplantAdjusted())) {
+            LocalDate nurseryStart = detail.getBeginActualdate();
+            return new VegCropDates(null, nurseryStart, plantingRecordDate, nurseryStart);
+        }
+        // 没有种植或播种留痕的老茬保留退茬划分后的记录。
+        LocalDate recordStart = plantingRecordDate;
+        if (recordStart == null && firstFarmDate(records, FarmLifecycleRecordService.SOWING) != null) {
+            recordStart = detail.getBeginActualdate();
+        }
+        return new VegCropDates(resolveSowDate(code, planting, batchDate), null, null, recordStart);
+    }
+
+    private LocalDate firstFarmDate(List<FarmRecords> records, String type) {
+        return records.stream().filter(row -> type.equals(row.getFarmType()))
+            .map(FarmRecords::getFarmDate).min(LocalDate::compareTo).orElse(null);
+    }
+
+    private List<FarmRecords> findVegFarmRecords(Long plotId, String tenantId, PlantingRecord planting, LocalDate batchDate,
+                                                 List<Long> sourceCropIds, Cycle cycle, LocalDate recordStart) {
         LocalDate cutoff = planting == null ? null : toLocalDate(planting.getHarvestDate());
         if (cutoff == null) {
             cutoff = batchDate;
         }
         List<FarmRecords> rows;
         if (cycle != null) {
-            LocalDate firstHarvest = cycle.records().stream()
-                .filter(row -> FarmLifecycleRecordService.HARVEST_START.equals(row.getFarmType()))
-                .map(FarmRecords::getFarmDate).min(LocalDate::compareTo).orElse(cycle.detail().getBeginHarvestdate());
+            LocalDate firstHarvest = firstFarmDate(cycle.records(), FarmLifecycleRecordService.HARVEST_START);
+            if (firstHarvest == null) {
+                firstHarvest = cycle.detail().getBeginHarvestdate();
+            }
             if (firstHarvest != null) {
                 cutoff = firstHarvest;
             }
             rows = cycle.records();
         } else {
-            LocalDate sowDate = resolveSowDate(code, planting, batchDate);
             var query = new LambdaQueryWrapper<FarmRecords>()
-                .eq(FarmRecords::getPlotId, code.getPlotId())
+                .eq(FarmRecords::getPlotId, plotId)
                 .eq(FarmRecords::getTenantId, tenantId)
                 .notIn(FarmRecords::getFarmType, VEG_PLOT_RECORD_EXCLUDED)
-                .ge(sowDate != null, FarmRecords::getFarmDate, sowDate)
+                .ge(recordStart != null, FarmRecords::getFarmDate, recordStart)
                 .le(cutoff != null, FarmRecords::getFarmDate, cutoff);
             if (!sourceCropIds.isEmpty()) {
                 query.and(w -> w.isNull(FarmRecords::getCropId).or().in(FarmRecords::getCropId, sourceCropIds));
@@ -1028,6 +1076,7 @@ public class TracePublicServiceImpl
         LocalDate lastDate = cutoff;
         return rows.stream()
             .filter(row -> !VEG_PLOT_RECORD_EXCLUDED.contains(row.getFarmType()))
+            .filter(row -> recordStart == null || !row.getFarmDate().isBefore(recordStart))
             .filter(row -> lastDate == null || !row.getFarmDate().isAfter(lastDate))
             .sorted(Comparator.comparing(FarmRecords::getFarmDate).reversed()
                 .thenComparing(row -> !FarmLifecycleRecordService.HARVEST_START.equals(row.getFarmType()))
@@ -1272,15 +1321,11 @@ public class TracePublicServiceImpl
     }
 
     private List<PublicTraceVo.PlotRecordRow> toPlotRecordRows(List<FarmRecords> records) {
-        // 记录人 id → 姓名（批量，避免 N+1；@SaIgnore 不走翻译注解）
-        Map<Long, String> nameMap = resolveOperatorNames(
-            records.stream().map(FarmRecords::getOperatorUserId).filter(Objects::nonNull).distinct().toList());
         List<PublicTraceVo.PlotRecordRow> rows = new ArrayList<>(records.size());
         for (FarmRecords r : records) {
             PublicTraceVo.PlotRecordRow row = new PublicTraceVo.PlotRecordRow();
             row.setDate(r.getFarmDate());
             row.setWorkType(r.getFarmType());
-            row.setOperatorName(r.getOperatorUserId() == null ? null : nameMap.get(r.getOperatorUserId()));
             rows.add(row);
         }
         return rows;
