@@ -13,6 +13,7 @@ import org.dromara.common.log.enums.BusinessType;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.common.web.core.BaseController;
+import org.dromara.djs.common.excel.DjsExcelUtil;
 import org.dromara.djs.warehouse.product.domain.bo.ProductStockInBo;
 import org.dromara.djs.warehouse.product.domain.bo.ProductInfoBo;
 import org.dromara.djs.warehouse.product.domain.query.ProductInfoQuery;
@@ -72,7 +73,11 @@ public class ProductInfoController extends BaseController {
     @PostMapping("/export")
     public void export(ProductInfoQuery query, HttpServletResponse response) {
         List<ProductInfoVo> list = productInfoService.queryList(query);
-        ExcelUtil.exportExcel(list, "商品数据", ProductInfoVo.class, response);
+        // 「是否允许门店下单」只在产品配置（productType=1）页显示，其他入口导出不带这一列。
+        boolean productConfig = Integer.valueOf(1).equals(query.getProductType())
+            || List.of(1).equals(query.getProductTypes());
+        List<String> excludes = productConfig ? List.of() : List.of("allowStoreOrderLabel");
+        DjsExcelUtil.exportExcelExcluding(list, "商品数据", ProductInfoVo.class, excludes, response);
     }
 
     /**
