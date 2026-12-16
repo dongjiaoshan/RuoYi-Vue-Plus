@@ -73,11 +73,16 @@ public class DemandArrivedQuantityFiller {
      * @return {@code demandId → 到店量}；一件都没发车的需求<b>不在</b> map 里（调用方按 0 兜底）
      */
     public Map<Long, BigDecimal> resolve(Collection<Long> demandIds) {
+        return resolve("1001", demandIds);
+    }
+
+    /** 以导出区间所属租户批量查询需求行的到店量。 */
+    public Map<Long, BigDecimal> resolve(String tenantId, Collection<Long> demandIds) {
         Map<Long, BigDecimal> arrivedByDemand = new HashMap<>();
         if (demandIds == null || demandIds.isEmpty()) {
             return arrivedByDemand;
         }
-        for (Map<String, Object> r : productProductionMapper.selectArrivedQuantityByDemandIds(demandIds)) {
+        for (Map<String, Object> r : productProductionMapper.selectArrivedQuantityByDemandIds(tenantId, demandIds)) {
             Object id = r.get("demandId");
             Object qty = r.get("arrivedQty");
             if (id instanceof Number n && qty instanceof Number q) {

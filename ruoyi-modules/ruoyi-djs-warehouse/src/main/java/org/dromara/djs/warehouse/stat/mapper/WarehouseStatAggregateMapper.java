@@ -730,7 +730,7 @@ public interface WarehouseStatAggregateMapper {
     //  仓库月表（row18）源聚合 —— 从已落盘日表 Σ 回读
     // ============================================================
 
-    /** 汇总日表。月白条出品率只用截至昨日的正值日，年度基数保留所有可比日。 */
+    /** 汇总日表。月白条出品率取截至昨日的可比日重量，矩阵和年度各取既定的日率基数。 */
     @Select("""
         SELECT COALESCE(SUM(slaughter_count), 0)              AS slaughterCount,
                COALESCE(SUM(slaughter_rate_arrive_weight), 0) AS sumRateArrive,
@@ -739,6 +739,10 @@ public interface WarehouseStatAggregateMapper {
                COALESCE(SUM(cut_bar_weight), 0)              AS sumCutBar,
                COALESCE(SUM(bar_total_weight), 0)            AS sumBarWeight,
                COALESCE(SUM(bar_pig_count), 0)               AS sumBarPigCount,
+               SUM(CASE WHEN stat_date < CURDATE() AND bar_yield_rate IS NOT NULL
+                        THEN bar_yield_numer_weight END)     AS sumBarYieldNumerWeight,
+               SUM(CASE WHEN stat_date < CURDATE() AND bar_yield_rate IS NOT NULL
+                        THEN bar_yield_base_weight END)     AS sumBarYieldBaseWeight,
                COALESCE(SUM(CASE WHEN stat_date < CURDATE() AND bar_yield_rate > 0 THEN bar_yield_rate END), 0) AS sumDailyBarRate,
                COUNT(CASE WHEN stat_date < CURDATE() AND bar_yield_rate > 0 THEN 1 END) AS positiveBarRateDays,
                COALESCE(SUM(CASE WHEN slaughter_count > 0 THEN bar_yield_rate END), 0) AS barYieldRateSum,

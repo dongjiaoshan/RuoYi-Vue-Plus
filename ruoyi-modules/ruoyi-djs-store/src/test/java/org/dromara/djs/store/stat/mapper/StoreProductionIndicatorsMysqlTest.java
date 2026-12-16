@@ -19,6 +19,10 @@ import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.dromara.common.core.service.DictService;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.tenant.helper.TenantHelper;
+import org.dromara.djs.common.export.ExportGranularity;
+import org.dromara.djs.common.export.ExportStoreScope;
+import org.dromara.djs.common.export.IndicatorExportQuery;
+import org.dromara.djs.common.store.domain.Store;
 import org.dromara.djs.common.store.service.IStoreUserRelationService;
 import org.dromara.djs.store.demand.core.StoreDemandViewEnricher;
 import org.dromara.djs.store.ledger.mapper.StoreDailyLedgerMapper;
@@ -30,12 +34,14 @@ import org.dromara.djs.store.manage.mapper.StoreManageMapper;
 import org.dromara.djs.store.manage.service.impl.StoreManageServiceImpl;
 import org.dromara.djs.store.stat.domain.StoreIndicatorPeriod;
 import org.dromara.djs.store.stat.domain.StoreProductionIndicatorVo;
+import org.dromara.djs.store.stat.export.StoreIndicatorExportProvider;
 import org.dromara.djs.store.stat.service.StoreProductionIndicatorService;
 import org.dromara.djs.warehouse.demand.core.DemandArrivedQuantityFiller;
 import org.dromara.djs.warehouse.demand.domain.vo.DemandManageVo;
 import org.dromara.djs.warehouse.pack.mapper.ProductProductionMapper;
 import org.dromara.djs.warehouse.pack.service.IProductProductionService;
 import org.dromara.djs.warehouse.product.mapper.ProductInfoMapper;
+import org.dromara.djs.warehouse.stat.mapper.WarehouseExportMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -106,7 +112,7 @@ class StoreProductionIndicatorsMysqlTest {
             CREATE TEMPORARY TABLE t_warehouse_demand_manage (
                 id BIGINT PRIMARY KEY, tenant_id VARCHAR(20), del_flag CHAR(1), store_id BIGINT,
                 product_type VARCHAR(32), received_time DATETIME, product_id BIGINT, demand_date DATE,
-                demand_status VARCHAR(32), demand_quantity DECIMAL(12,3)
+                demand_status VARCHAR(32), demand_quantity DECIMAL(12,3), product_unit VARCHAR(16)
             )
             """);
         execute("""
@@ -252,6 +258,7 @@ class StoreProductionIndicatorsMysqlTest {
         configuration.addInterceptor(plus);
         configuration.addInterceptor(new TemporaryCatalogCopies());
         configuration.addMapper(StoreProductionIndicatorMapper.class);
+        configuration.addMapper(StoreExportMapper.class);
         configuration.addMapper(StoreLossRecordMapper.class);
         configuration.addMapper(StoreDailyLedgerMapper.class);
         configuration.addMapper(StoreManageMapper.class);
@@ -291,6 +298,67 @@ class StoreProductionIndicatorsMysqlTest {
         if (connection != null && !connection.isClosed()) {
             connection.close();
         }
+    }
+
+    @Test
+    void exportedFulfillmentUsesTheDemandListsArrivedQuantitiesAcrossShipmentDates() throws SQLException {
+        LocalDate demandDay = LocalDate.of(2026, 3, 6);
+        for (String suffix : List.of("", "_fixture_2", "_fixture_3")) {
+            execute("INSERT INTO t_warehouse_product_info" + suffix
+                + " VALUES (20,'1001','0','GIFT','礼盒','gift','盒',NULL,0,NULL)");
+        }
+        execute("""
+            INSERT INTO t_warehouse_demand_manage
+                (id,tenant_id,del_flag,store_id,product_type,product_id,demand_date,demand_status,demand_quantity)
+            VALUES (401,'1001','0',11,'white_bar',1,'2026-03-06','COMPLETED',2),
+                   (402,'1001','0',11,'pork',5,'2026-03-06','PARTIAL_SHIPPED',5),
+                   (403,'1001','0',11,'gift',20,'2026-03-06','COMPLETED',8),
+                   (404,'1001','0',11,'vegetable',7,'2026-03-06','CONFIRMED',4),
+                   (405,'1001','0',11,'vegetable',7,'2026-03-06','COMPLETED',6),
+                   (406,'1001','0',11,'vegetable',8,'2026-03-06','CONFIRMED',2),
+                   (407,'1001','0',11,'vegetable',10,'2026-03-06','CANCELLED',2)
+            """);
+        execute("""
+            INSERT INTO t_warehouse_product_production
+                (demand_id,tenant_id,del_flag,product_id,is_delivery_check,delivery_check_time,
+                 product_weight,demand_deduct_qty,product_unit)
+            VALUES (401,'1001','0',1,1,'2026-03-07 09:00:00',42,1,'kg'),
+                   (402,'1001','0',5,1,'2026-03-05 09:00:00',2.5,2.5,'公斤'),
+                   (403,'1001','0',20,1,'2026-03-07 09:00:00',2,6,'盒'),
+                   (404,'1001','0',7,1,'2026-03-05 09:00:00',0.4,1,'份'),
+                   (405,'1001','0',7,1,'2026-03-07 09:00:00',0.4,4,'份'),
+                   (406,'1001','0',8,0,NULL,2,2,'袋'),
+                   (406,'2001','0',8,1,'2026-03-07 09:00:00',2,2,'袋')
+            """);
+
+        List<DemandManageVo> demandRows = List.of(401L, 402L, 403L, 404L, 405L, 406L).stream().map(id -> {
+            DemandManageVo row = new DemandManageVo();
+            row.setId(id);
+            return row;
+        }).toList();
+        shippedQuantities.fill(demandRows);
+        List<BigDecimal> arrived = demandRows.stream().map(DemandManageVo::getArrivedQuantity).toList();
+        assertThat(arrived).usingElementComparator(BigDecimal::compareTo).containsExactly(
+            BigDecimal.ONE, new BigDecimal("2.5"), new BigDecimal("6"), BigDecimal.ONE,
+            new BigDecimal("4"), BigDecimal.ZERO);
+
+        Store store = new Store();
+        store.setId(STORE);
+        store.setStoreName("测试店");
+        ExportStoreScope scope = mock(ExportStoreScope.class);
+        when(scope.visibleStores(List.of(STORE))).thenReturn(List.of(store));
+        var provider = new StoreIndicatorExportProvider(mock(StoreProductionIndicatorService.class), scope,
+            mock(WarehouseExportMapper.class), session.getMapper(StoreExportMapper.class), shippedQuantities);
+        var rows = provider.rows(new IndicatorExportQuery(ExportGranularity.DAY, demandDay, demandDay, List.of(STORE)));
+        BigDecimal fromDemandList = arrived.get(0).divide(new BigDecimal("2"))
+            .add(arrived.get(1).divide(new BigDecimal("5")))
+            .add(arrived.get(2).divide(new BigDecimal("8")))
+            .add(arrived.get(3).add(arrived.get(4)).divide(BigDecimal.TEN))
+            .add(arrived.get(5).divide(new BigDecimal("2")))
+            .multiply(new BigDecimal("20"));
+        assertThat(rows).singleElement().satisfies(row ->
+            assertThat((BigDecimal) row.values().get("x.demandFulfillmentRate")).isEqualByComparingTo(fromDemandList));
+        assertThat(fromDemandList).isEqualByComparingTo("45.00");
     }
 
     @Test

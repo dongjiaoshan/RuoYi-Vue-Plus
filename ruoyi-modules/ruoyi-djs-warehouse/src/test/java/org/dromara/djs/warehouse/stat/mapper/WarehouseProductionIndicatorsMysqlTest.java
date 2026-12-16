@@ -29,6 +29,7 @@ import org.mockito.MockedStatic;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -550,21 +551,29 @@ class WarehouseProductionIndicatorsMysqlTest {
     }
 
     @Test
-    @DisplayName("仓库 32：日率 80%、20%、0%，月表与矩阵均为 50%，区别于原重量加权 30%")
-    void row32MonthlyWhiteBarYieldKeepsMatrixFormula() throws SQLException {
+    @DisplayName("仓库 32：月表按重量汇总为 30%，缺出栏重的日子剔除，矩阵仍为 50%")
+    void row32MonthlyWhiteBarYieldUsesWeightSumsWithComparableDays() throws SQLException {
         pig("P1", 100, REPORT_DAY, REPORT_DAY, null, null);
         pig("P2", 200, REPORT_DAY, REPORT_DAY.plusDays(1), null, null);
         pig("P3", 100, REPORT_DAY, REPORT_DAY.plusDays(2), null, null);
+        pig("P4", 100, REPORT_DAY, REPORT_DAY.plusDays(3), null, null);
+        pig("P5", null, REPORT_DAY, REPORT_DAY.plusDays(3), null, null);
+        whiteBar("P4", 75, REPORT_DAY.plusDays(3));
+        whiteBar("P5", 25, REPORT_DAY.plusDays(3));
         whiteBar("P1", 80, REPORT_DAY);
         whiteBar("P2", 40, REPORT_DAY);
         recompute(REPORT_DAY);
         recompute(REPORT_DAY.plusDays(1));
         recompute(REPORT_DAY.plusDays(2));
+        recompute(REPORT_DAY.plusDays(3));
+        assertThat(stats.sumMonthlyFromDaily(TENANT, "2026-08"))
+            .containsEntry("sumBarYieldNumerWeight", new BigDecimal("120.000"))
+            .containsEntry("sumBarYieldBaseWeight", new BigDecimal("400.000"));
         var month = monthly(REPORT_DAY);
         assertThat(month.getSumDailyBarYieldRate()).isEqualByComparingTo("100");
         assertThat(month.getPositiveBarYieldDays()).isEqualTo(2);
         assertThat(month.getMatrixBarYieldRate()).isEqualByComparingTo("50");
-        assertThat(month.getBarYieldRate()).isEqualByComparingTo("50.00");
+        assertThat(month.getBarYieldRate()).isEqualByComparingTo("30.00");
         assertThat(month.getMatrixBarYieldRate()).isEqualByComparingTo(matrixTotal("白条出品率"));
     }
 
@@ -1170,6 +1179,11 @@ class WarehouseProductionIndicatorsMysqlTest {
             int to = original.indexOf(';', from);
             execute(original.substring(from, to).replace("CREATE TABLE", "CREATE TEMPORARY TABLE"));
         }
+        execute("""
+            ALTER TABLE t_warehouse_monthly_record
+                ADD COLUMN bar_yield_numer_weight DECIMAL(12,3),
+                ADD COLUMN bar_yield_base_weight DECIMAL(12,3)
+            """);
         // Existing cohort columns from older migrations, before applying the actual V1.1 migration.
         execute("""
             ALTER TABLE t_warehouse_indicator_record

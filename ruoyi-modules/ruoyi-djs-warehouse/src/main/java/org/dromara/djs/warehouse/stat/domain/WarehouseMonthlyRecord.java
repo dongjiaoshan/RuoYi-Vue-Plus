@@ -20,7 +20,7 @@ import java.time.LocalDate;
  * {@link org.dromara.djs.warehouse.stat.job.WarehouseStatJob} 在日表落盘后汇总当月日表
  * （当月每日刷新、历史月固定）。admin「仓库月报表」只读列表读本表。</p>
  *
- * <p>出栏指标按源出栏月统计，其余由日表汇总。白条出品率取正值日均值，分割出品率按领用批次汇总。</p>
+ * <p>出栏指标按源出栏月统计，其余由日表汇总。白条出品率汇总可比接收日的重量，分割出品率按领用批次汇总。</p>
  *
  * @author djs
  * @since WMS-STAT-001
@@ -44,9 +44,15 @@ public class WarehouseMonthlyRecord extends TenantEntity {
     /** 屠宰出品率%（当月 Σ日屠宰出品率分子 ÷ Σ日分母 ×100；分母 0 → null）。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal slaughterRate;
-    /** 白条出品率%（只平均当月正值日）。 */
+    /** 白条出品率%（当月可比日白条总重 ÷ 同批出栏总重 × 100）。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal barYieldRate;
+    /** 截至昨日，月内出品率非空日的接收白条重之和（kg）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal barYieldNumerWeight;
+    /** 截至昨日，月内出品率非空日的同批猪只出栏重之和（kg）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal barYieldBaseWeight;
     /** 分割出品率%（领用月同批总产出重 ÷ 总领用重 × 100；分母 0 时返回 0）。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal cutYieldRate;

@@ -109,7 +109,7 @@ class ProductProductionMapperSqlContractTest {
 
     private static String arrivedQuantitySql() throws Exception {
         Method method = ProductProductionMapper.class.getMethod(
-            "selectArrivedQuantityByDemandIds", java.util.Collection.class);
+            "selectArrivedQuantityByDemandIds", String.class, java.util.Collection.class);
         Select select = method.getAnnotation(Select.class);
         assertThat(select).as("ProductProductionMapper#selectArrivedQuantityByDemandIds 应带 @Select").isNotNull();
         return String.join(" ", select.value())

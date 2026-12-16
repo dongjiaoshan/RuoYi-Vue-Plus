@@ -326,10 +326,10 @@
    "row": 32,
    "granularity": "MONTH",
    "field": "barYieldRate",
-   "num": "sumDailyBarYieldRate",
-   "den": "positiveBarYieldDays",
-   "factor": 1,
-   "caliber": "与小程序一致：当月出品率大于 0 的各日白条出品率之和 ÷ 正值日数（G 列）；后台月表同此"
+   "num": "barYieldNumerWeight",
+   "den": "barYieldBaseWeight",
+   "factor": 100,
+   "caliber": "当月接收白条总重之和 ÷ 同批猪只出栏总重之和 × 100%；按接收日归月，缺出栏重的日子整日不计，只算到昨天（D-0252）"
   },
   {
    "name": "分割白条数",
