@@ -86,6 +86,9 @@ public class ProductInfoQuery extends BaseEntity {
     /** 门店选品时排除禁止门店下单的生产产品。 */
     private Boolean forStoreOrder;
 
+    /** 生产产品的门店下单开关（1=是，0=否），其他产品属性保留。 */
+    private Integer allowStoreOrder;
+
     /**
      * 关联原材料产品（自引用 FK → product_info.id 雪花 id）。
      *

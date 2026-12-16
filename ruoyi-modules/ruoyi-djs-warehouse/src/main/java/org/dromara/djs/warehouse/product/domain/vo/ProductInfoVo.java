@@ -148,6 +148,9 @@ public class ProductInfoVo implements Serializable {
     /** 是否允许门店下单（1=是，0=否）。 */
     private Integer allowStoreOrder;
 
+    @ExcelProperty(value = "是否允许门店下单")
+    private String allowStoreOrderLabel;
+
     @ExcelProperty(value = "是否原材料外售", converter = DictOrRawConvert.class)
     @ExcelDictFormat(dictType = "djs_yes_no")
     private Integer isMaterialSold;

@@ -13,7 +13,9 @@ import org.dromara.common.log.annotation.Log;
 import org.dromara.common.log.enums.BusinessType;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
+import org.dromara.djs.warehouse.pigtrace.domain.query.PigTraceFlowQuery;
 import org.dromara.djs.warehouse.pigtrace.domain.query.PigTraceQuery;
+import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowOptions;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowVo;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceStockVo;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceVo;
@@ -59,22 +61,30 @@ public class PigTraceController {
 
     @SaCheckPermission("djs:warehouse:pigTrace:query")
     @GetMapping("/{marketingId}/stock")
-    public TableDataInfo<PigTraceStockVo> stock(@PathVariable long marketingId, PageQuery page) {
-        return service.stock(marketingId, page);
+    public TableDataInfo<PigTraceStockVo> stock(@PathVariable long marketingId,
+                                              @RequestParam(required = false) String productName, PageQuery page) {
+        return service.stock(marketingId, productName, page);
     }
 
     @SaCheckPermission("djs:warehouse:pigTrace:query")
     @GetMapping("/{marketingId}/flows")
     public TableDataInfo<PigTraceFlowVo> flows(@PathVariable long marketingId,
-                                               @RequestParam(required = false) String inoutType, PageQuery page) {
-        return service.flows(marketingId, inoutType, page);
+                                               PigTraceFlowQuery filter, PageQuery page) {
+        return service.flows(marketingId, filter, page);
+    }
+
+    @SaCheckPermission("djs:warehouse:pigTrace:query")
+    @GetMapping("/{marketingId}/flowOptions")
+    public R<PigTraceFlowOptions> flowOptions(@PathVariable long marketingId) {
+        return R.ok(service.flowOptions(marketingId));
     }
 
     @SaCheckPermission("djs:warehouse:pigTrace:export")
     @Log(title = "猪只全流程追溯库存", businessType = BusinessType.EXPORT)
     @PostMapping("/{marketingId}/stock/export")
-    public void exportStock(@PathVariable long marketingId, HttpServletResponse response) {
-        List<StockExportRow> rows = service.stockExport(marketingId).stream()
+    public void exportStock(@PathVariable long marketingId, @RequestParam(required = false) String productName,
+                            HttpServletResponse response) {
+        List<StockExportRow> rows = service.stockExport(marketingId, productName).stream()
             .map(row -> new StockExportRow(row.getProductName(), quantityText(row.getStockQuantity(), row.getUnit()),
                 row.getEarNo(), row.getLocationName())).toList();
         ExcelUtil.exportExcel(rows, "猪只库存", StockExportRow.class, response);
@@ -83,9 +93,9 @@ public class PigTraceController {
     @SaCheckPermission("djs:warehouse:pigTrace:export")
     @Log(title = "猪只全流程追溯出入库", businessType = BusinessType.EXPORT)
     @PostMapping("/{marketingId}/flows/export")
-    public void exportFlows(@PathVariable long marketingId, @RequestParam(required = false) String inoutType,
+    public void exportFlows(@PathVariable long marketingId, PigTraceFlowQuery filter,
                             HttpServletResponse response) {
-        List<FlowExportRow> rows = service.flowsExport(marketingId, inoutType).stream()
+        List<FlowExportRow> rows = service.flowsExport(marketingId, filter).stream()
             .map(row -> new FlowExportRow(formatTime(row.getFlowTime()), row.getProductName(),
                 "IN".equals(row.getInoutType()) ? "入库" : "出库", quantityText(row.getQuantity(), row.getUnit()),
                 row.getLocationName(), row.getOutDestLabel(), row.getStoreName())).toList();

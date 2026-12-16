@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,6 +26,7 @@ class WarehouseReturnRecordMapperSqlContractTest {
         assertTrue(sql.contains("r.return_date < ?"), sql);
         assertTrue(sql.contains("p.belong_type = ?"), sql);
         assertTrue(sql.contains("r.return_unit = ?"), sql);
+        assertEquals(sql, sql("selectExport"));
     }
 
     private String sql(String statement) {

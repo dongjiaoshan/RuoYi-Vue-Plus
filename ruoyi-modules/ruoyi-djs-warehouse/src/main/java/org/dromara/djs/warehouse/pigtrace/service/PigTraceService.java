@@ -7,7 +7,10 @@ import org.dromara.common.core.utils.StringUtils;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.common.tenant.helper.TenantHelper;
+import org.dromara.djs.warehouse.pigtrace.domain.query.PigTraceFlowQuery;
 import org.dromara.djs.warehouse.pigtrace.domain.query.PigTraceQuery;
+import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowOptions;
+import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowOptions.Option;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowVo;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceStockVo;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceVo;
@@ -20,6 +23,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -62,29 +66,50 @@ public class PigTraceService {
         return rows;
     }
 
-    public TableDataInfo<PigTraceStockVo> stock(long marketingId, PageQuery requestedPage) {
+    public TableDataInfo<PigTraceStockVo> stock(long marketingId, String productName, PageQuery requestedPage) {
         Page<PigTraceStockVo> page = WarehouseReportQuery.page(requestedPage, 10, 10);
         page.setOptimizeCountSql(false);
-        List<PigTraceStockVo> rows = mapper.selectStock(page, requireMarketing(marketingId), marketingId);
+        List<PigTraceStockVo> rows = mapper.selectStock(page, requireMarketing(marketingId), marketingId, StringUtils.trimToNull(productName));
         return new TableDataInfo<>(rows, page.getTotal());
     }
 
-    public List<PigTraceStockVo> stockExport(long marketingId) {
-        return mapper.selectStock(null, requireMarketing(marketingId), marketingId);
+    public List<PigTraceStockVo> stockExport(long marketingId, String productName) {
+        return mapper.selectStock(null, requireMarketing(marketingId), marketingId, StringUtils.trimToNull(productName));
     }
 
-    public TableDataInfo<PigTraceFlowVo> flows(long marketingId, String inoutType, PageQuery requestedPage) {
+    public TableDataInfo<PigTraceFlowVo> flows(long marketingId, PigTraceFlowQuery filter, PageQuery requestedPage) {
         Page<PigTraceFlowVo> page = WarehouseReportQuery.page(requestedPage, 20, 100);
         page.setOptimizeCountSql(false);
-        List<PigTraceFlowVo> rows = mapper.selectFlows(page, requireMarketing(marketingId), marketingId, direction(inoutType));
+        List<PigTraceFlowVo> rows = mapper.selectFlows(page, requireMarketing(marketingId), marketingId, normalizeFlowQuery(filter));
         decorateFlows(rows);
         return new TableDataInfo<>(rows, page.getTotal());
     }
 
-    public List<PigTraceFlowVo> flowsExport(long marketingId, String inoutType) {
-        List<PigTraceFlowVo> rows = mapper.selectFlows(null, requireMarketing(marketingId), marketingId, direction(inoutType));
+    public List<PigTraceFlowVo> flowsExport(long marketingId, PigTraceFlowQuery filter) {
+        List<PigTraceFlowVo> rows = mapper.selectFlows(null, requireMarketing(marketingId), marketingId, normalizeFlowQuery(filter));
         decorateFlows(rows);
         return rows;
+    }
+
+    public PigTraceFlowOptions flowOptions(long marketingId) {
+        List<PigTraceFlowOptions.Values> values = mapper.selectFlowOptionValues(requireMarketing(marketingId), marketingId);
+        Map<String, String> locations = new LinkedHashMap<>();
+        Map<String, String> outDests = new LinkedHashMap<>();
+        Map<String, String> stores = new LinkedHashMap<>();
+        for (PigTraceFlowOptions.Values row : values) {
+            if (row.getLocationId() != null) {
+                locations.putIfAbsent(row.getLocationId(), StringUtils.defaultIfBlank(row.getLocationName(), row.getLocationId()));
+            }
+            outDestLabel(row.getOutDest(), outDests);
+            if (row.getStoreId() != null) {
+                stores.putIfAbsent(row.getStoreId(), StringUtils.defaultIfBlank(row.getStoreName(), row.getStoreId()));
+            }
+        }
+        return new PigTraceFlowOptions(options(locations), options(outDests), options(stores));
+    }
+
+    private static List<Option> options(Map<String, String> labels) {
+        return labels.entrySet().stream().map(entry -> new Option(entry.getKey(), entry.getValue())).toList();
     }
 
     private String requireMarketing(long marketingId) {
@@ -102,12 +127,14 @@ public class PigTraceService {
         return StringUtils.defaultIfBlank(TenantHelper.getTenantId(), "1001");
     }
 
-    private static String direction(String inoutType) {
-        String value = StringUtils.trimToNull(inoutType);
-        if (value != null && !"IN".equals(value) && !"OT".equals(value)) {
+    private static PigTraceFlowQuery normalizeFlowQuery(PigTraceFlowQuery filter) {
+        String direction = StringUtils.trimToNull(filter.getInoutType());
+        if (direction != null && !"IN".equals(direction) && !"OT".equals(direction)) {
             throw new ResponseStatusException(BAD_REQUEST, "出入库类型只能是 IN 或 OT");
         }
-        return value;
+        filter.setInoutType(direction);
+        filter.setOutDest(StringUtils.trimToNull(filter.getOutDest()));
+        return filter;
     }
 
     private void decorateFlows(List<PigTraceFlowVo> rows) {

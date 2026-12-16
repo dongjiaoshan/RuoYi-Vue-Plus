@@ -11,7 +11,7 @@
     <!-- 档案按耳号与出栏时刻唯一归属。同一时刻的重复记录留在主表，但不挂仓库档案。 -->
     <sql id="scope">
         WITH selected_marketing AS (
-            SELECT m.id, m.tenant_id, m.ear_no, m.marketing_date, m.out_weight,
+            SELECT m.id, m.tenant_id, m.ear_no, m.marketing_date, m.out_weight, m.pig_id, m.age_days,
                    (SELECT COUNT(*) FROM t_farm_pig_marketing pm
                     WHERE pm.tenant_id = m.tenant_id AND pm.del_flag = '0' AND pm.ear_no = m.ear_no
                       AND pm.marketing_date = m.marketing_date) AS marketing_count,
@@ -166,6 +166,11 @@
         ), report AS (
             SELECT CAST(t.id AS CHAR) AS marketing_id, DATE(t.marketing_date) AS marketing_date,
                    t.marketing_date AS sort_time, t.id AS sort_id, t.ear_no, t.out_weight AS marketing_weight,
+                   t.age_days AS sale_age_days,
+                   CASE WHEN pi.wean_date IS NOT NULL AND pi.wean_weight > 0 AND t.out_weight IS NOT NULL
+                             AND DATEDIFF(t.marketing_date, pi.wean_date) > 0
+                        THEN ROUND((t.out_weight - pi.wean_weight) * 1000 / DATEDIFF(t.marketing_date, pi.wean_date), 1)
+                   END AS daily_gain,
                    r.receive_date, r.receive_weight, t.archive_ambiguous,
                    (t.finish_time IS NOT NULL AND (
                        COALESCE(h.half_count = 2 AND h.terminal_count = 2, FALSE)
@@ -173,11 +178,13 @@
                            AND COALESCE(h.route_count, 0) = 0 AND COALESCE(h.half_count, 0) &lt;= 2)
                    )) AS processed
             FROM pigs t
+            LEFT JOIN t_farm_pig_info pi ON pi.id = t.pig_id AND pi.tenant_id = t.tenant_id AND pi.del_flag = '0'
             LEFT JOIN reception r ON r.bar_id = t.bar_id
             LEFT JOIN completion h ON h.bar_id = t.bar_id
             LEFT JOIN legacy_cuts c ON c.white_bar_id = t.bar_id AND c.seq = 1
         )
-        SELECT marketing_id, marketing_date, ear_no, marketing_weight, receive_date, receive_weight, processed, archive_ambiguous
+        SELECT marketing_id, marketing_date, ear_no, marketing_weight, sale_age_days, daily_gain,
+               receive_date, receive_weight, processed, archive_ambiguous
         FROM report
         <if test="query.processed != null">WHERE report.processed = #{query.processed}</if>
         ORDER BY sort_time DESC, sort_id DESC
@@ -225,17 +232,11 @@
                 AND t.bar_id = <include refid="mappedBar"><property name="row" value="s"/></include>)
             OR (NULLIF(s.white_bar_no, '') IS NULL AND t.lifecycle_count = 1)
         )
+        <if test="productName != null">AND s.product_name LIKE CONCAT('%', #{productName}, '%')</if>
         ORDER BY s.id DESC
     </select>
 
-    <select id="selectFlows" resultType="org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowVo">
-        <include refid="scope"/>
-        SELECT CAST(f.id AS CHAR) AS flow_id, f.flow_date AS flow_time,
-               p.product_name, f.inout_type, f.change_quantity AS quantity,
-               COALESCE((SELECT MAX(NULLIF(i.product_unit, '')) FROM t_warehouse_product_inhouse i
-                         WHERE i.tenant_id = f.tenant_id AND i.white_bar_id = t.bar_id
-                           AND i.white_bar_no = f.white_bar_no AND i.product_id = f.product_id), p.product_unit) AS unit,
-               l.location_name, CASE WHEN f.inout_type = 'OT' THEN f.stock_out_dest END AS out_dest, s.store_name
+    <sql id="flowScope">
         FROM pigs t
         JOIN t_warehouse_stock_flow f ON f.tenant_id = t.tenant_id AND f.del_flag = '0'
             AND f.inout_type IN ('IN', 'OT')
@@ -244,10 +245,9 @@
                 OR (f.white_bar_id IS NULL AND NULLIF(f.white_bar_no, '') IS NULL AND f.ear_no = t.ear_no
                     AND t.marketing_count = 1 AND f.flow_date >= t.marketing_date
                     AND (t.next_marketing_date IS NULL OR f.flow_date &lt; t.next_marketing_date)
-                    -- D-0251：旧分割入口的「白条分割出库」汇总流水不扣库存、与领用整扇出库重复，追溯页不显示
+                    <!-- D-0251：旧分割入口的「白条分割出库」汇总流水不扣库存、与领用整扇出库重复，追溯页不显示 -->
                     AND NOT (COALESCE(f.flow_type, '') = 'cut_out' AND COALESCE(f.remark, '') LIKE '白条分割出库 cut_id=%'))
             )
-        LEFT JOIN t_warehouse_product_info p ON p.id = f.product_id AND p.tenant_id = f.tenant_id
         LEFT JOIN t_warehouse_location_info l ON l.id = f.warehouse_id AND l.tenant_id = f.tenant_id
         LEFT JOIN t_warehouse_demand_manage dm ON dm.id = f.demand_id AND dm.tenant_id = f.tenant_id
         LEFT JOIN t_md_store s ON s.tenant_id = f.tenant_id AND f.inout_type = 'OT'
@@ -263,8 +263,39 @@
                        AND pr.del_flag = '0' AND pr.store_id IS NOT NULL AND COALESCE(pr.deliver_dest, '') != 'warehouse_out'
                      HAVING COUNT(*) = 1)
                 ) END)
+    </sql>
+
+    <sql id="flowVisibility">
+        <bind name="whiteBarLocationCode" value="@org.dromara.djs.warehouse.pigtrace.mapper.PigTraceMapper@WHITE_BAR_LOCATION_CODE"/>
         WHERE NOT t.archive_ambiguous
-        <if test="inoutType != null">AND f.inout_type = #{inoutType}</if>
+          AND (l.location_code IS NULL OR l.location_code != #{whiteBarLocationCode})
+    </sql>
+
+    <select id="selectFlows" resultType="org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowVo">
+        <include refid="scope"/>
+        SELECT CAST(f.id AS CHAR) AS flow_id, f.flow_date AS flow_time,
+               p.product_name, f.inout_type, f.change_quantity AS quantity,
+               COALESCE((SELECT MAX(NULLIF(i.product_unit, '')) FROM t_warehouse_product_inhouse i
+                         WHERE i.tenant_id = f.tenant_id AND i.white_bar_id = t.bar_id
+                           AND i.white_bar_no = f.white_bar_no AND i.product_id = f.product_id), p.product_unit) AS unit,
+               l.location_name, CASE WHEN f.inout_type = 'OT' THEN f.stock_out_dest END AS out_dest, s.store_name
+        <include refid="flowScope"/>
+        LEFT JOIN t_warehouse_product_info p ON p.id = f.product_id AND p.tenant_id = f.tenant_id
+        <include refid="flowVisibility"/>
+        <if test="filter.inoutType != null">AND f.inout_type = #{filter.inoutType}</if>
+        <if test="filter.locationId != null">AND f.warehouse_id = #{filter.locationId}</if>
+        <if test="filter.outDest != null">AND f.inout_type = 'OT' AND f.stock_out_dest = #{filter.outDest}</if>
+        <if test="filter.storeId != null">AND s.id = #{filter.storeId}</if>
         ORDER BY f.flow_date DESC, f.id DESC
+    </select>
+
+    <select id="selectFlowOptionValues" resultType="org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowOptions$Values">
+        <include refid="scope"/>
+        SELECT DISTINCT CAST(l.id AS CHAR) AS location_id, l.location_name,
+               CASE WHEN f.inout_type = 'OT' THEN f.stock_out_dest END AS out_dest,
+               CAST(s.id AS CHAR) AS store_id, s.store_name
+        <include refid="flowScope"/>
+        <include refid="flowVisibility"/>
+        ORDER BY location_name, out_dest, store_name, location_id, store_id
     </select>
 </mapper>

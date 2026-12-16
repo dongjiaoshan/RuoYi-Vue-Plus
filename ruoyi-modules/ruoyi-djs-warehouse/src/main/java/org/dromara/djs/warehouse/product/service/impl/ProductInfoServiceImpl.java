@@ -147,6 +147,14 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
         fillStoreLocationNames(list);
         fillSupplierNames(list);
         fillDisplayNames(list, query);
+        for (ProductInfoVo product : list) {
+            String label = "-";
+            if (!Integer.valueOf(PRODUCT_TYPE_PURCHASE).equals(product.getProductType())
+                && Integer.valueOf(PRODUCT_ATTR_FINISHED).equals(product.getProductAttr())) {
+                label = Integer.valueOf(1).equals(product.getAllowStoreOrder()) ? "是" : "否";
+            }
+            product.setAllowStoreOrderLabel(label);
+        }
         return list;
     }
 
@@ -530,6 +538,11 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
             .eq(query.getIsBuyOut() != null, ProductInfo::getIsBuyOut, query.getIsBuyOut())
             // 产品属性（打包目标成品 product_attr=1 / 原材料=2，取数逻辑 doc#13）
             .eq(query.getProductAttr() != null, ProductInfo::getProductAttr, query.getProductAttr())
+            .and(query.getAllowStoreOrder() != null, w -> w
+                .nested(finished -> finished.eq(ProductInfo::getProductAttr, PRODUCT_ATTR_FINISHED)
+                    .eq(ProductInfo::getAllowStoreOrder, query.getAllowStoreOrder()))
+                .or().ne(ProductInfo::getProductAttr, PRODUCT_ATTR_FINISHED)
+                .or().isNull(ProductInfo::getProductAttr))
             .and(Boolean.TRUE.equals(query.getForStoreOrder()), w -> w
                 .ne(ProductInfo::getProductAttr, PRODUCT_ATTR_FINISHED)
                 .or().isNull(ProductInfo::getProductAttr)

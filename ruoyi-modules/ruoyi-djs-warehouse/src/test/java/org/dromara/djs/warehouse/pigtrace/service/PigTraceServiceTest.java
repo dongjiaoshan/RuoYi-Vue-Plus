@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import org.dromara.common.core.service.DictService;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.tenant.helper.TenantHelper;
+import org.dromara.djs.warehouse.pigtrace.domain.query.PigTraceFlowQuery;
+import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowOptions;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceFlowVo;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.PigTraceStockVo;
 import org.dromara.djs.warehouse.pigtrace.domain.vo.WhiteBarVo;
@@ -17,10 +19,11 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @Tag("local")
@@ -38,7 +41,7 @@ class PigTraceServiceTest {
             when(mapper.existsMarketing("1001", 1L)).thenReturn(true);
             PigTraceStockVo stock = new PigTraceStockVo();
             stock.setStockId("11");
-            when(mapper.selectStock(any(), eq("1001"), eq(1L))).thenAnswer(invocation -> {
+            when(mapper.selectStock(notNull(), eq("1001"), eq(1L), eq("猪肉"))).thenAnswer(invocation -> {
                 IPage<?> page = invocation.getArgument(0);
                 assertThat(page.getSize()).isEqualTo(10);
                 assertThat(page.getCurrent()).isEqualTo(2);
@@ -46,9 +49,11 @@ class PigTraceServiceTest {
                 return List.of(stock);
             });
 
-            var response = service.stock(1L, new PageQuery(500, 2));
+            var response = service.stock(1L, " 猪肉 ", new PageQuery(500, 2));
             assertThat(response.getRows()).containsExactly(stock);
             assertThat(response.getTotal()).isEqualTo(11);
+            service.stockExport(1L, " 猪肉 ");
+            verify(mapper).selectStock(null, "1001", 1L, "猪肉");
         }
     }
 
@@ -59,7 +64,12 @@ class PigTraceServiceTest {
             when(mapper.existsMarketing("1001", 1L)).thenReturn(true);
             PigTraceFlowVo flow = new PigTraceFlowVo();
             flow.setOutDest("ship_dock");
-            when(mapper.selectFlows(any(), eq("1001"), eq(1L), eq("OT"))).thenAnswer(invocation -> {
+            var filter = new PigTraceFlowQuery();
+            filter.setInoutType("OT");
+            filter.setLocationId(3L);
+            filter.setOutDest(" ship_dock ");
+            filter.setStoreId(9L);
+            when(mapper.selectFlows(notNull(), eq("1001"), eq(1L), eq(filter))).thenAnswer(invocation -> {
                 IPage<?> page = invocation.getArgument(0);
                 assertThat(page.getSize()).isEqualTo(20);
                 page.setTotal(3);
@@ -67,10 +77,34 @@ class PigTraceServiceTest {
             });
             when(dictService.getDictLabel("djs_stock_out_dest", "ship_dock")).thenReturn("发货月台");
 
-            var response = service.flows(1L, "OT", new PageQuery(null, null));
+            var response = service.flows(1L, filter, new PageQuery(null, null));
             assertThat(response.getRows()).containsExactly(flow);
             assertThat(response.getTotal()).isEqualTo(3);
             assertThat(flow.getOutDestLabel()).isEqualTo("发货月台");
+            assertThat(filter.getOutDest()).isEqualTo("ship_dock");
+            service.flowsExport(1L, filter);
+            verify(mapper).selectFlows(null, "1001", 1L, filter);
+        }
+    }
+
+    @Test
+    void flowOptionsDeduplicateValuesAndUseDictionaryLabels() {
+        try (var tenant = mockStatic(TenantHelper.class)) {
+            tenant.when(TenantHelper::getTenantId).thenReturn("1002");
+            when(mapper.existsMarketing("1002", 1L)).thenReturn(true);
+            var row = new PigTraceFlowOptions.Values();
+            row.setLocationId("9200000000000000001");
+            row.setLocationName("发货月台");
+            row.setOutDest("ship_dock");
+            row.setStoreId("9200000000000000002");
+            row.setStoreName("一店");
+            when(mapper.selectFlowOptionValues("1002", 1L)).thenReturn(List.of(row, row, new PigTraceFlowOptions.Values()));
+            when(dictService.getDictLabel("djs_stock_out_dest", "ship_dock")).thenReturn("门店发货");
+
+            var options = service.flowOptions(1L);
+            assertThat(options.locations()).containsExactly(new PigTraceFlowOptions.Option("9200000000000000001", "发货月台"));
+            assertThat(options.outDests()).containsExactly(new PigTraceFlowOptions.Option("ship_dock", "门店发货"));
+            assertThat(options.stores()).containsExactly(new PigTraceFlowOptions.Option("9200000000000000002", "一店"));
         }
     }
 

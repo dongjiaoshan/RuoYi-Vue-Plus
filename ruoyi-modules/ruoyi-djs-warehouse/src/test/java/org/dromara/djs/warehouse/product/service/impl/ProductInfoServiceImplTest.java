@@ -424,6 +424,45 @@ class ProductInfoServiceImplTest {
     }
 
     @Test
+    void storeOrderFilterKeepsRawMaterialsAndUnknownAttributes() {
+        var query = new ProductInfoQuery();
+        query.setProductType(1);
+        query.setAllowStoreOrder(0);
+        when(productInfoMapper.selectVoList(any())).thenAnswer(invocation -> {
+            AbstractWrapper<ProductInfo, ?, ?> wrapper = invocation.getArgument(0);
+            String sql = wrapper.getSqlSegment().replaceAll("#\\{[^}]+}", "?");
+            assertThat(sql).contains("AND ((product_attr = ? AND allow_store_order = ?) OR product_attr <> ? OR product_attr IS NULL)");
+            assertThat(wrapper.getParamNameValuePairs().values()).contains(0);
+            return List.of();
+        });
+
+        service.queryList(query);
+        verify(productInfoMapper).selectVoList(any());
+    }
+
+    @Test
+    void exportStoreOrderLabelUsesFinishedProductsOnly() {
+        ProductInfoVo yes = storeOrderProduct(1, 1, 1);
+        ProductInfoVo no = storeOrderProduct(1, 1, 0);
+        ProductInfoVo raw = storeOrderProduct(1, 2, 1);
+        ProductInfoVo unknown = storeOrderProduct(1, null, 1);
+        ProductInfoVo goods = storeOrderProduct(2, 1, 1);
+        when(productInfoMapper.selectVoList(any())).thenReturn(List.of(yes, no, raw, unknown, goods));
+
+        assertThat(service.queryList(new ProductInfoQuery()))
+            .extracting(ProductInfoVo::getAllowStoreOrderLabel)
+            .containsExactly("是", "否", "-", "-", "-");
+    }
+
+    private static ProductInfoVo storeOrderProduct(int type, Integer attr, int allow) {
+        var product = new ProductInfoVo();
+        product.setProductType(type);
+        product.setProductAttr(attr);
+        product.setAllowStoreOrder(allow);
+        return product;
+    }
+
+    @Test
     @DisplayName("产品入库 happy → 写入库流水（IN/purchase_in）+ addByProductLocation 命中既有库存行")
     void testInbound_Happy() {
         ProductInfo product = new ProductInfo();

@@ -11,6 +11,8 @@ public class PigTraceVo {
     private LocalDate marketingDate;
     private String earNo;
     private BigDecimal marketingWeight;
+    private Integer saleAgeDays;
+    private BigDecimal dailyGain;
     private LocalDate receiveDate;
     private BigDecimal receiveWeight;
     private boolean processed;

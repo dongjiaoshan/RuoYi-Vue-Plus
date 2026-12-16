@@ -5,7 +5,7 @@
     <sql id="returnType">COALESCE(NULLIF(r.return_type, ''), 'store')</sql>
     <sql id="inboundUnit">COALESCE(NULLIF(TRIM(material.product_unit), ''), p.product_unit)</sql>
 
-    <select id="selectList" resultType="org.dromara.djs.store.returns.record.domain.vo.ReturnRecordVo">
+    <sql id="returnRecords">
         SELECT CAST(r.id AS CHAR) AS id, DATE(r.return_date) AS return_date,
                <include refid="returnType"/> AS return_type,
                CASE WHEN <include refid="returnType"/> = 'store' THEN CAST(r.store_id AS CHAR) END AS store_id,
@@ -42,5 +42,13 @@
           AND p.belong_type = #{query.productCategory}
         </if>
         ORDER BY r.return_date DESC, r.id DESC
+    </sql>
+
+    <select id="selectList" resultType="org.dromara.djs.store.returns.record.domain.vo.ReturnRecordVo">
+        <include refid="returnRecords"/>
+    </select>
+
+    <select id="selectExport" resultType="org.dromara.djs.store.returns.record.domain.vo.ReturnRecordVo">
+        <include refid="returnRecords"/>
     </select>
 </mapper>
