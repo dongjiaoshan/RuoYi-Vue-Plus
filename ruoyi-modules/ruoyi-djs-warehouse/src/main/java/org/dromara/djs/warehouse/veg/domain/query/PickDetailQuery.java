@@ -28,7 +28,7 @@ public class PickDetailQuery {
     /** 采摘班组精确匹配（采收记录实际班组 / 采摘活动班组集合）。 */
     private Long teamId;
 
-    /** 统计来源精确匹配：1=毛菜处理间 2=采摘活动（对派生表 statSource，row44）。 */
+    /** 统计来源精确匹配：1=毛菜处理间 2=采摘活动-销售 3=采摘活动-采摘入库（对派生表 statSource）。 */
     private String statSource;
 
 }

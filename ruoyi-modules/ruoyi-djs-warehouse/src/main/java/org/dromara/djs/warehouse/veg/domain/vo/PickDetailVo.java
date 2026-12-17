@@ -47,9 +47,9 @@ public class PickDetailVo implements Serializable {
     @ExcelProperty(value = "产品名称")
     private String productName;
 
-    /** 统计来源：1=毛菜处理间 2=采摘活动（row44）。前端按 code 显示中文；导出走 readConverterExp 映射。 */
+    /** 统计来源：1=毛菜处理间 2=采摘活动-销售 3=采摘活动-采摘入库。前端按 code 显示中文；导出走 readConverterExp 映射。 */
     @ExcelProperty(value = "统计来源", converter = DictOrRawConvert.class)
-    @ExcelDictFormat(readConverterExp = "1=毛菜处理间,2=采摘活动")
+    @ExcelDictFormat(readConverterExp = "1=毛菜处理间,2=采摘活动-销售,3=采摘活动-采摘入库")
     private String statSource;
 
     @ExcelProperty(value = "地块编号")

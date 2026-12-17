@@ -29,7 +29,8 @@ public interface HandleRecordMapper extends BaseMapperPlus<HandleRecord, HandleR
     /**
      * 采摘明细 SQL 共用片段（FIX-ADMIN-0721 + row12 并入采摘活动 + row42/44，分页 / 导出同口径）。
      *
-     * <p>两支 UNION ALL（各带 statSource：1=毛菜处理间 2=采摘活动，row44）：</p>
+     * <p>两支 UNION ALL，statSource：1=毛菜处理间；采摘活动按去向分 2=采摘活动-销售（pick_dest=sale）、
+     * 3=采摘活动-采摘入库（其余去向，即毛菜入库）：</p>
      * <ul>
      *   <li>毛菜处理采收过磅（仓库统计权威口径同源）：record_type=1；记录时间=handle_time，采摘日期=harvest_date；
      *       采摘量=record_weight(kg)；地块编号 JOIN t_plant_plot_info；
@@ -108,7 +109,7 @@ public interface HandleRecordMapper extends BaseMapperPlus<HandleRecord, HandleR
                ci.crop_name       AS cropName,
                ap.product_name    AS productName,
                p2.plot_code       AS plotCode,
-               '2'                AS statSource,
+               CASE WHEN a.pick_dest = 'sale' THEN '2' ELSE '3' END AS statSource,
                a.daily_weight     AS pickWeight,
                a.perf_percent     AS perfPercent,
                NULL               AS remark,
