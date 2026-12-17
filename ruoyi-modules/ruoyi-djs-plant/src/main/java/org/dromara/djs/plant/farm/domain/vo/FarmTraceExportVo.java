@@ -2,6 +2,7 @@ package org.dromara.djs.plant.farm.domain.vo;
 
 import cn.idev.excel.annotation.ExcelIgnoreUnannotated;
 import cn.idev.excel.annotation.ExcelProperty;
+import cn.idev.excel.annotation.format.DateTimeFormat;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import org.dromara.common.excel.annotation.ExcelDictFormat;
@@ -26,15 +27,12 @@ public final class FarmTraceExportVo {
         private final String plotName;
         @ExcelProperty(value = "作物", index = 3)
         private final String cropName;
-        @ExcelProperty(value = "农事日期", index = 4)
-        private final LocalDate farmDate;
-        @ExcelProperty(value = "农事类型", index = 5, converter = DictOrRawConvert.class)
-        @ExcelDictFormat(dictType = "djs_farm_work_type")
-        private final String farmType;
-        @ExcelProperty(value = "农事备注", index = 6)
-        private final String remark;
-        @ExcelProperty(value = "处理班组", index = 7)
-        private final String teams;
+        @ExcelProperty(value = "开始日期", index = 4)
+        @DateTimeFormat("yyyy-MM-dd")
+        private final LocalDate startDate;
+        @ExcelProperty(value = "结束日期", index = 5)
+        @DateTimeFormat("yyyy-MM-dd")
+        private final LocalDate endDate;
     }
 
     @Getter
