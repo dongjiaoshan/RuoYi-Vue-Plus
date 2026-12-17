@@ -30,6 +30,15 @@ import java.util.List;
  */
 public interface VegReceiveMapper extends BaseMapperPlus<VegReceive, VegReceive> {
 
+    /** 自产收货的作物，收货单号与入库流水号相同。 */
+    @Select("""
+        SELECT crop_id
+          FROM t_warehouse_veg_receive
+         WHERE tenant_id = #{tenantId} AND del_flag = '0'
+           AND receive_type = 1 AND receive_no = #{receiveNo}
+        """)
+    Long selectSelfCropIdByReceiveNo(@Param("tenantId") String tenantId, @Param("receiveNo") String receiveNo);
+
     /**
      * 自产果蔬待收货列表（<b>按产品聚合</b>，row55）。
      *

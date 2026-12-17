@@ -26,6 +26,7 @@ import org.dromara.djs.common.store.domain.Store;
 import org.dromara.djs.common.store.mapper.StoreMapper;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
+import org.dromara.djs.plant.crop.mapper.CropProductMapper;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.mapper.FarmRecordsMapper;
 import org.dromara.djs.plant.farm.service.FarmCycleCalculator.Cycle;
@@ -64,6 +65,7 @@ import org.dromara.djs.warehouse.flow.domain.StockFlow;
 import org.dromara.djs.warehouse.flow.mapper.StockFlowMapper;
 import org.dromara.djs.warehouse.veg.domain.PlantingRecord;
 import org.dromara.djs.warehouse.veg.mapper.PlantingRecordMapper;
+import org.dromara.djs.warehouse.vegreceive.mapper.VegReceiveMapper;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -133,13 +135,15 @@ public class TracePublicServiceImpl
     /** 生产领用出库流水类型（D-0119 靠它反查原材料是从哪个库位领走的）。 */
     private static final String FLOW_TYPE_PROD_PICK_OUT = "prod_pick_out";
 
+    private static final String FLOW_TYPE_VEG_RECEIVE_IN = "veg_receive_in";
+
     /**
      * 算「采摘」的入库流水类型（D-0119）：毛菜保鲜库入库（采摘即入）+ 果蔬月台收货入库。
      *
      * <p>同地块的入库流水里还有生产退回入库等非采摘入库，一并取最近会把退货时间写成采摘时间，
      * 所以这里用白名单而不是「全部入库减去几种」—— 新增入库类型默认不会冒充采摘。</p>
      */
-    private static final Set<String> HARVEST_INBOUND_FLOW_TYPES = Set.of("veg_stock_in", "veg_receive_in");
+    private static final Set<String> HARVEST_INBOUND_FLOW_TYPES = Set.of("veg_stock_in", FLOW_TYPE_VEG_RECEIVE_IN);
 
     /**
      * 猪肉时间轴**只展示**这四个节点（V6 row128，甲方 2026-08-21）：
@@ -199,6 +203,7 @@ public class TracePublicServiceImpl
     /** 地块作物史：按 plot_id 查种植明细 + 作物名/图。 */
     private final PlantDetailsMapper plantDetailsMapper;
     private final CropInfoMapper cropInfoMapper;
+    private final CropProductMapper cropProductMapper;
     // veg 工序时间轴源（同 warehouse 模块内）
     /** 仓库视角种植记录：种植 / 采摘节点时间源。 */
     private final PlantingRecordMapper plantingRecordMapper;
@@ -207,6 +212,7 @@ public class TracePublicServiceImpl
     private final VegDisplayNameMapper vegDisplayNameMapper;
     /** 出入库流水：果蔬「采摘」节点取本地块最近一次采摘入库的时间（D-0119）。 */
     private final StockFlowMapper stockFlowMapper;
+    private final VegReceiveMapper vegReceiveMapper;
 
     public TracePublicServiceImpl(TraceCodeMapper baseMapper,
                                   TraceEventMapper traceEventMapper,
@@ -235,7 +241,9 @@ public class TracePublicServiceImpl
                                   ProductProductionMapper productProductionMapper,
                                   VegDisplayNameMapper vegDisplayNameMapper,
                                   StockFlowMapper stockFlowMapper,
-                                  FarmCycleService farmCycles) {
+                                  FarmCycleService farmCycles,
+                                  CropProductMapper cropProductMapper,
+                                  VegReceiveMapper vegReceiveMapper) {
         super(baseMapper);
         this.traceEventMapper = traceEventMapper;
         this.productInfoMapper = productInfoMapper;
@@ -264,6 +272,8 @@ public class TracePublicServiceImpl
         this.vegDisplayNameMapper = vegDisplayNameMapper;
         this.stockFlowMapper = stockFlowMapper;
         this.farmCycles = farmCycles;
+        this.cropProductMapper = cropProductMapper;
+        this.vegReceiveMapper = vegReceiveMapper;
     }
 
     @Override
@@ -755,15 +765,13 @@ public class TracePublicServiceImpl
             : resolveHarvestInbound(pack.getMaterialId(), code.getPlotId(), packTime);
         LocalDateTime harvestInbound = harvestFlow == null ? null : toLocalDateTime(harvestFlow.getFlowDate());
         LocalDate batchDate = resolveBatchDate(code, harvestInbound, packTime);
-        Long harvestCropId = harvestFlow == null ? null : harvestFlow.getCropId();
-        List<Long> cropIds = List.of();
-        if (harvestCropId != null) {
-            cropIds = List.of(harvestCropId);
-        } else if (harvestInbound == null) {
+        String tenantId = StringUtils.isBlank(code.getTenantId()) ? DEFAULT_TENANT : code.getTenantId();
+        List<Long> cropIds = harvestFlow == null ? List.of()
+            : findHarvestCropIds(harvestFlow, pack.getMaterialId(), tenantId);
+        if (cropIds.isEmpty() && harvestInbound == null) {
             cropIds = findOutsourceSourceCropIds(pack, code.getPlotId(), packTime);
         }
         PlantingRecord planting = findPlantingRecord(code.getPlotId(), code.getProductId(), batchDate, cropIds);
-        String tenantId = StringUtils.isBlank(code.getTenantId()) ? DEFAULT_TENANT : code.getTenantId();
         Cycle cycle = farmCycles.findForHarvestBatch(tenantId, code.getPlotId(), cropIds, batchDate);
         VegCropDates cropDates = resolveVegCropDates(code, planting, batchDate, cycle);
 
@@ -908,8 +916,8 @@ public class TracePublicServiceImpl
      *
      * <p>来源（按节点）：</p>
      * <ul>
-     *   <li>种植（sowing）：种植明细 {@code plant_details.create_time}（录入时刻，DATETIME 有时分秒）近似种植完成时间；
-     *       取不到录入时间时显示种植日零点，移栽茬取本茬播种和移栽日期。
+     *   <li>种植（sowing）：取本茬种植日，同日录入时保留种植明细 {@code plant_details.create_time} 的时分秒；
+     *       其余显示种植日零点，移栽茬取本茬播种和移栽日期。
      *       无法认定本茬时按仓库种植记录或追溯码数据补种植日。</li>
      *   <li>采摘（harvest）：该产品原材料在<b>生产领用那一刻所在库位</b>上最近一次<b>采摘入库</b>的流水日期
      *       {@code stock_flow.flow_date}（见 {@link #resolveHarvestInbound}）；无入库流水才退化回
@@ -957,12 +965,14 @@ public class TracePublicServiceImpl
             addProcessNode(timeline, TraceContentConst.TRANSPLANTING, atDayStart(cropDates.transplantDate()), teamName);
             addProcessNode(timeline, TraceContentConst.SEED_SOW, atDayStart(cropDates.sowDate()), teamName);
         } else {
-            // 种植明细录入时刻晚于采摘时，回落到种植日零点。
+            LocalDate plantingDate = cropDates.plantingDate();
             LocalDateTime plantingTime = cycle == null
-                ? resolvePlantRecordTime(code.getPlotId(), cropDates.plantingDate())
+                ? resolvePlantRecordTime(code.getPlotId(), plantingDate)
                 : toLocalDateTime(cycle.detail().getCreateTime());
-            if (plantingTime == null || (harvestTime != null && plantingTime.isAfter(harvestTime))) {
-                plantingTime = atDayStart(cropDates.plantingDate());
+            if (plantingTime == null
+                || (cycle != null && !plantingTime.toLocalDate().equals(plantingDate))
+                || (harvestTime != null && plantingTime.isAfter(harvestTime))) {
+                plantingTime = atDayStart(plantingDate);
             }
             addProcessNode(timeline, TraceContentConst.SOWING, plantingTime, teamName);
         }
@@ -1099,6 +1109,18 @@ public class TracePublicServiceImpl
             return toLocalDate(packTime);
         }
         return code.getHarvestDate();
+    }
+
+    /**
+     * 采摘入库的作物优先取流水，历史流水按月台收货记录、原材料产品配置补齐。
+     */
+    private List<Long> findHarvestCropIds(StockFlow harvestFlow, Long materialId, String tenantId) {
+        Long cropId = harvestFlow.getCropId();
+        if (cropId == null && FLOW_TYPE_VEG_RECEIVE_IN.equals(harvestFlow.getFlowType())
+            && StringUtils.isNotBlank(harvestFlow.getFlowNo())) {
+            cropId = vegReceiveMapper.selectSelfCropIdByReceiveNo(tenantId, harvestFlow.getFlowNo());
+        }
+        return cropId != null ? List.of(cropId) : cropProductMapper.selectCropIdsByProductId(tenantId, materialId);
     }
 
     /**

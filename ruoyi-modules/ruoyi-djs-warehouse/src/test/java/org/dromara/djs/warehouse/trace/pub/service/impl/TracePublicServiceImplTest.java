@@ -19,6 +19,7 @@ import org.dromara.djs.common.store.domain.Store;
 import org.dromara.djs.common.store.mapper.StoreMapper;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
+import org.dromara.djs.plant.crop.mapper.CropProductMapper;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.mapper.FarmRecordsMapper;
 import org.dromara.djs.plant.farm.service.FarmCycleCalculator.Cycle;
@@ -48,6 +49,7 @@ import org.dromara.djs.warehouse.veg.domain.PlantingRecord;
 import org.dromara.djs.warehouse.cut.domain.PigCutRecord;
 import org.dromara.djs.warehouse.cut.mapper.PigCutRecordMapper;
 import org.dromara.djs.warehouse.veg.mapper.PlantingRecordMapper;
+import org.dromara.djs.warehouse.vegreceive.mapper.VegReceiveMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -137,6 +139,8 @@ class TracePublicServiceImplTest {
     @Mock private PlotOrganicMapper plotOrganicMapper;
     @Mock private PlantDetailsMapper plantDetailsMapper;
     @Mock private CropInfoMapper cropInfoMapper;
+    @Mock private CropProductMapper cropProductMapper;
+    @Mock private VegReceiveMapper vegReceiveMapper;
     @Mock private PlantingRecordMapper plantingRecordMapper;
     @Mock private ProductProductionMapper productProductionMapper;
     @Mock private VegDisplayNameMapper vegDisplayNameMapper;
@@ -205,7 +209,8 @@ class TracePublicServiceImplTest {
             pigMapper, pigGrowthMapper, pigMarketingMapper, pigReceptionMapper, medRecordMapper, medicineMapper, sowDetailService,
             plotInfoMapper, plotZoneMapper, farmRecordsMapper, cropOrganicMapper, plotOrganicMapper,
             plantDetailsMapper, cropInfoMapper,
-            plantingRecordMapper, productProductionMapper, vegDisplayNameMapper, stockFlowMapper, cycleService));
+            plantingRecordMapper, productProductionMapper, vegDisplayNameMapper, stockFlowMapper, cycleService,
+            cropProductMapper, vegReceiveMapper));
         doReturn(null).when(traceService).readCache(anyString());
         doNothing().when(traceService).writeCache(anyString(), any());
         return traceService;
@@ -856,7 +861,7 @@ class TracePublicServiceImplTest {
             .containsExactly(harvest, sow);
     }
 
-    private void stubVegCycle(LocalDate begin, LocalDate harvest, int transplantAdjusted, List<FarmRecords> records) {
+    private PlantDetails stubVegCycle(LocalDate begin, LocalDate harvest, int transplantAdjusted, List<FarmRecords> records) {
         PlantDetails detail = new PlantDetails();
         detail.setId(11L);
         detail.setCropId(MATERIAL_ID);
@@ -864,6 +869,7 @@ class TracePublicServiceImplTest {
         detail.setTransplantAdjusted(transplantAdjusted);
         when(farmCycles.findForHarvestBatch("1001", PLOT_ID, List.of(), harvest)).thenReturn(
             new Cycle(detail, begin, null, begin, null, records));
+        return detail;
     }
 
     @Test
@@ -893,6 +899,7 @@ class TracePublicServiceImplTest {
             assertThat(query.getParamNameValuePairs().values()).contains(RAPE_CROP_ID);
         }
         Mockito.verify(plantingRecordMapper, Mockito.never()).selectOutsourceSourceCropIds(any(), any(), any());
+        Mockito.verifyNoInteractions(vegReceiveMapper, cropProductMapper);
     }
 
     @Test
@@ -914,11 +921,106 @@ class TracePublicServiceImplTest {
                 tuple("planting", LocalDate.of(2026, 8, 15)));
     }
 
+    @Test
+    void vegLegacyDockInboundUsesReceiveCropAndExcludesOtherCropTeam() {
+        LocalDateTime harvest = LocalDateTime.of(2026, 12, 16, 11, 26);
+        StockFlow inbound = stubOverlappingPepperAndRape(harvest, harvest.plusMinutes(1), null);
+        inbound.setFlowType("veg_receive_in");
+        inbound.setFlowNo("VR2612160001");
+        when(vegReceiveMapper.selectSelfCropIdByReceiveNo("1001", inbound.getFlowNo())).thenReturn(PEPPER_CROP_ID);
+
+        PlantingRecord rapePlanting = new PlantingRecord();
+        rapePlanting.setCropId(RAPE_CROP_ID);
+        rapePlanting.setTeamName("油菜班组");
+        when(plantingRecordMapper.selectOne(any(Wrapper.class))).thenAnswer(invocation -> {
+            LambdaQueryWrapper<?> query = invocation.getArgument(0);
+            return query.getSqlSegment().contains("crop_id") ? null : rapePlanting;
+        });
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getOperatorName)
+            .doesNotContain("油菜班组");
+        assertThat(nodeTime(result, "sowing")).isEqualTo(LocalDate.of(2026, 8, 15).atStartOfDay());
+        assertThat(nodeTime(result, "seed_sow")).isNull();
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType,
+                PublicTraceVo.PlotRecordRow::getDate)
+            .contains(tuple("planting", LocalDate.of(2026, 8, 15)),
+                tuple("harvest_start", LocalDate.of(2026, 9, 4)))
+            .doesNotContain(tuple("harvest_start", harvest.toLocalDate()));
+        Mockito.verifyNoInteractions(cropProductMapper);
+    }
+
+    @Test
+    void vegLegacyDockInboundWithoutReceiveCropUsesMaterialProductConfiguration() {
+        LocalDateTime harvest = LocalDateTime.of(2026, 12, 16, 11, 26);
+        StockFlow inbound = stubOverlappingPepperAndRape(harvest, harvest.plusMinutes(1), null);
+        inbound.setFlowType("veg_receive_in");
+        inbound.setFlowNo("VR2612160002");
+        when(vegReceiveMapper.selectSelfCropIdByReceiveNo("1001", inbound.getFlowNo())).thenReturn(null);
+        when(cropProductMapper.selectCropIdsByProductId("1001", MATERIAL_ID)).thenReturn(List.of(PEPPER_CROP_ID));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(nodeTime(result, "sowing")).isEqualTo(LocalDate.of(2026, 8, 15).atStartOfDay());
+        assertThat(nodeTime(result, "seed_sow")).isNull();
+        Mockito.verify(vegReceiveMapper).selectSelfCropIdByReceiveNo("1001", inbound.getFlowNo());
+    }
+
+    @Test
+    void vegLegacyStockInboundUsesAllConfiguredCropsToSelectLatestHarvestingCycle() {
+        LocalDateTime harvest = LocalDateTime.of(2026, 12, 16, 11, 26);
+        stubOverlappingPepperAndRape(harvest, harvest.plusMinutes(1), null);
+        when(cropProductMapper.selectCropIdsByProductId("1001", MATERIAL_ID))
+            .thenReturn(List.of(PEPPER_CROP_ID, RAPE_CROP_ID));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(nodeTime(result, "seed_sow")).isEqualTo(LocalDate.of(2026, 11, 16).atStartOfDay());
+        assertThat(nodeTime(result, "transplanting")).isEqualTo(LocalDate.of(2026, 11, 18).atStartOfDay());
+        for (AbstractWrapper<?, ?, ?> query : capturedPlantingQueries(4)) {
+            assertThat(query.getTargetSql()).contains("crop_id IN (?,?)");
+            assertThat(query.getParamNameValuePairs().values()).contains(PEPPER_CROP_ID, RAPE_CROP_ID);
+        }
+        Mockito.verifyNoInteractions(vegReceiveMapper);
+    }
+
+    @Test
+    void vegDirectPlantingNodeUsesFarmDateWhenDetailWasEnteredOnAnotherDay() {
+        LocalDate planting = LocalDate.of(2026, 8, 15);
+        LocalDate harvest = LocalDate.of(2026, 9, 4);
+        stubVegFarmBatch(planting, harvest, harvest);
+        PlantDetails detail = stubVegCycle(planting, harvest, 0,
+            List.of(farm(1, "planting", planting), farm(2, "harvest_start", harvest)));
+        detail.setCreateTime(java.sql.Timestamp.valueOf(planting.plusDays(2).atTime(15, 12)));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(nodeTime(result, "sowing")).isEqualTo(planting.atStartOfDay());
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType,
+                PublicTraceVo.PlotRecordRow::getDate)
+            .contains(tuple("planting", planting));
+    }
+
+    @Test
+    void vegDirectPlantingNodeKeepsEntryTimeOnFarmDate() {
+        LocalDate planting = LocalDate.of(2026, 8, 15);
+        LocalDate harvest = LocalDate.of(2026, 9, 4);
+        stubVegFarmBatch(planting, harvest, harvest);
+        PlantDetails detail = stubVegCycle(planting, harvest, 0,
+            List.of(farm(1, "planting", planting), farm(2, "harvest_start", harvest)));
+        detail.setCreateTime(java.sql.Timestamp.valueOf(planting.atTime(15, 12)));
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(nodeTime(result, "sowing")).isEqualTo(planting.atTime(15, 12));
+    }
+
     private static final long PEPPER_CROP_ID = 601L;
     private static final long RAPE_CROP_ID = 602L;
 
     @SuppressWarnings("unchecked")
-    private void stubOverlappingPepperAndRape(LocalDateTime harvest, LocalDateTime packTime, Long inboundCropId) {
+    private StockFlow stubOverlappingPepperAndRape(LocalDateTime harvest, LocalDateTime packTime, Long inboundCropId) {
         LocalDate pepperPlant = LocalDate.of(2026, 8, 15);
         LocalDate pepperHarvest = LocalDate.of(2026, 9, 4);
         LocalDate rapePlant = LocalDate.of(2026, 11, 18);
@@ -970,6 +1072,7 @@ class TracePublicServiceImplTest {
             cropFarm(15, "harvest_start", rapeHarvest, rape, false),
             cropFarm(16, "fertilize", rapeHarvest.plusDays(1), pepper, true)));
         service = traceService(new FarmCycleService(plantDetailsMapper, farmRecordsMapper));
+        return inbound;
     }
 
     private PlantDetails cropDetail(long id, long cropId, LocalDate planting, LocalDate harvest) {

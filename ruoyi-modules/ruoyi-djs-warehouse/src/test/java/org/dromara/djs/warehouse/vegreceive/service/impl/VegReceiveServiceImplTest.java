@@ -206,6 +206,7 @@ class VegReceiveServiceImplTest {
         assertThat(flowCap.getValue().getFlowType()).isEqualTo("veg_receive_in");
         assertThat(flowCap.getValue().getInoutType()).isEqualTo("IN");
         assertThat(flowCap.getValue().getPlotId()).isEqualTo(11001L);
+        assertThat(flowCap.getValue().getCropId()).isEqualTo(12001L);
     }
 
     @Test

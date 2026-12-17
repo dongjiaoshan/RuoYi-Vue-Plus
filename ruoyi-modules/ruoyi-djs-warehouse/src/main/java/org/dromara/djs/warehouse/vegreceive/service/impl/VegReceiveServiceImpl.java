@@ -343,6 +343,7 @@ public class VegReceiveServiceImpl implements IVegReceiveService {
         flow.setProductId(materialProductId);
         flow.setWarehouseId(bo.getLocationId());
         flow.setPlotId(bo.getPlotId());
+        flow.setCropId(bo.getCropId());
         flow.setInoutType(INOUT_IN);
         flow.setFlowType(FLOW_VEG_RECEIVE_IN);
         flow.setChangeNum(bo.getWeight());
