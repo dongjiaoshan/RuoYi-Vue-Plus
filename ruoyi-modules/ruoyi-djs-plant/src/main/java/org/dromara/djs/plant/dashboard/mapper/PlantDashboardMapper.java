@@ -227,7 +227,7 @@ public interface PlantDashboardMapper {
      * 今日工作 - 种植管理：今日农事（{@code farm_date = CURDATE()}）且 {@code farm_type IN
      * (transplant, water_fertilize, irrigation, weed, pruning, pest_control, rotation)} 的不重复地块数。
      *
-     * <p>映射权威 doc/10 §F-PLT-06：种植管理 = 移栽 / 水肥 / 浇灌 / 除草 / 整枝绑蔓 / 病虫防治 / 退茬。</p>
+     * <p>映射权威 doc/10 §F-PLT-06：种植管理 = 移栽 / 水肥 / 浇灌 / 除草 / 整枝绑蔓 / 生物防治 / 退茬。</p>
      *
      * @param tenantId 租户
      * @return 不重复地块数，无则 0

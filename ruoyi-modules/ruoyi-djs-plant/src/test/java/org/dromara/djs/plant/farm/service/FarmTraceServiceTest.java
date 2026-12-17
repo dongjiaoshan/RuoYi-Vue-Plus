@@ -1,11 +1,15 @@
 package org.dromara.djs.plant.farm.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.domain.query.FarmTraceQuery;
 import org.dromara.djs.plant.farm.domain.vo.FarmTraceVo;
 import org.dromara.djs.plant.farm.mapper.FarmRecordsMapper;
+import org.dromara.djs.plant.farm.service.FarmCycleCalculator.Cycle;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
 import org.dromara.djs.plant.plan.mapper.PlantDetailsMapper;
 import org.dromara.djs.plant.plot.domain.PlotInfo;
@@ -14,6 +18,7 @@ import org.dromara.djs.plant.team.mapper.PlantWorkTeamMapper;
 import org.dromara.djs.plant.team.service.PlantTeamLinkService;
 import org.dromara.djs.plant.zone.domain.PlotZone;
 import org.dromara.djs.plant.zone.mapper.PlotZoneMapper;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -44,6 +49,13 @@ class FarmTraceServiceTest {
     @Mock private PlotZoneMapper zones;
     @Mock private PlantWorkTeamMapper teams;
     @Mock private PlantTeamLinkService links;
+
+    @BeforeAll
+    static void initPlantDetailsLambdaCache() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        assistant.setCurrentNamespace("test");
+        TableInfoHelper.initTableInfo(assistant, PlantDetails.class);
+    }
 
     @Test
     void cropSearchKeepsOtherCropsForTheCycleWindowAndBuildsExportRows() {
@@ -88,7 +100,7 @@ class FarmTraceServiceTest {
     }
 
     @Test
-    void findForBatchUsesLatestEligibleOccupancyAndTheOutsourceCropSet() {
+    void findForHarvestBatchFallsBackToLatestOccupancyInKnownCropSet() {
         PlantDetails older = detail(1, 10, DATE.minusDays(10));
         PlantDetails latestMatch = detail(2, 10, DATE);
         PlantDetails otherCrop = detail(3, 20, DATE.plusDays(1));
@@ -97,9 +109,28 @@ class FarmTraceServiceTest {
 
         var service = new FarmCycleService(details, records);
 
-        assertThat(service.findForBatch("1001", 9L, 10L, List.of(), DATE.plusDays(2)).id()).isEqualTo(2L);
-        assertThat(service.findForBatch("1001", 9L, null, List.of(10L), DATE.plusDays(2)).id()).isEqualTo(2L);
-        assertThat(service.findForBatch("1001", 9L, 10L, List.of(20L), DATE.plusDays(2))).isNull();
+        assertThat(service.findForHarvestBatch("1001", 9L, List.of(10L), DATE.plusDays(2)).id()).isEqualTo(2L);
+        assertThat(service.findForHarvestBatch("1001", 9L, List.of(10L), DATE.minusDays(11))).isNull();
+    }
+
+    @Test
+    void findForHarvestBatchPrefersLatestStartedCycleAndAcceptsEitherHarvestDateSource() {
+        PlantDetails earlier = detail(1, 10, DATE.minusWeeks(4));
+        earlier.setBeginHarvestdate(DATE.minusDays(2));
+        PlantDetails harvesting = detail(2, 10, DATE.minusWeeks(2));
+        PlantDetails notHarvesting = detail(3, 20, DATE.minusDays(5));
+        notHarvesting.setBeginHarvestdate(DATE.plusDays(1));
+        when(details.selectList(any())).thenReturn(List.of(notHarvesting, earlier, harvesting));
+        when(records.selectList(any())).thenReturn(List.of(
+            farm(41, "harvest_start", DATE, 2L),
+            farm(42, "harvest_start", DATE.plusDays(1), 3L)));
+
+        var service = new FarmCycleService(details, records);
+
+        assertThat(service.findForHarvestBatch("1001", 9L, List.of(), DATE)).extracting(Cycle::id).isEqualTo(2L);
+        assertThat(service.findForHarvestBatch("1001", 9L, List.of(), DATE.minusDays(1))).extracting(Cycle::id).isEqualTo(1L);
+        assertThat(service.findForHarvestBatch("1001", 9L, List.of(), DATE.minusDays(3))).isNull();
+        assertThat(service.findForHarvestBatch("1001", 9L, List.of(20L), DATE)).extracting(Cycle::id).isEqualTo(3L);
     }
 
     private PlantDetails detail(long id, long crop, LocalDate date) {

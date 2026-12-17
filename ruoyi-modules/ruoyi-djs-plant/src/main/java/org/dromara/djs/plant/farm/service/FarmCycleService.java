@@ -11,10 +11,10 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
@@ -50,14 +50,27 @@ public class FarmCycleService {
         return result;
     }
 
-    public Cycle findForBatch(String tenantId, Long plotId, Long cropId, List<Long> sourceCropIds, LocalDate batchDate) {
-        if (batchDate == null || plotId == null || (cropId == null && sourceCropIds.isEmpty())) {
+    /** 按采摘日确定公开追溯码的种植茬，作物范围由该批的来源决定。 */
+    public Cycle findForHarvestBatch(String tenantId, Long plotId, List<Long> cropIds, LocalDate batchDate) {
+        if (batchDate == null || plotId == null) {
             return null;
         }
-        return load(List.of(plotId), tenantId).getOrDefault(plotId, List.of()).stream()
-            .filter(cycle -> !cycle.occupiedOn().isAfter(batchDate))
-            .filter(cycle -> cropId == null || Objects.equals(cropId, cycle.detail().getCropId()))
-            .filter(cycle -> sourceCropIds.isEmpty() || sourceCropIds.contains(cycle.detail().getCropId()))
-            .reduce((previous, latest) -> latest).orElse(null);
+        List<Cycle> candidates = load(List.of(plotId), tenantId).getOrDefault(plotId, List.of()).stream()
+            .filter(cycle -> cropIds.isEmpty()
+                || (cycle.detail().getCropId() != null && cropIds.contains(cycle.detail().getCropId())))
+            .toList();
+        return candidates.stream()
+            .filter(cycle -> hasStartedHarvest(cycle, batchDate))
+            .max(Comparator.comparing(Cycle::startDate).thenComparing(Cycle::occupiedOn).thenComparing(Cycle::id))
+            .orElseGet(() -> cropIds.isEmpty() ? null : candidates.reversed().stream()
+                .filter(cycle -> !cycle.occupiedOn().isAfter(batchDate))
+                .findFirst().orElse(null));
+    }
+
+    private boolean hasStartedHarvest(Cycle cycle, LocalDate batchDate) {
+        LocalDate beginHarvest = cycle.detail().getBeginHarvestdate();
+        return (beginHarvest != null && !beginHarvest.isAfter(batchDate))
+            || cycle.records().stream().anyMatch(row -> FarmLifecycleRecordService.HARVEST_START.equals(row.getFarmType())
+                && !row.getFarmDate().isAfter(batchDate));
     }
 }

@@ -191,20 +191,24 @@ class TracePublicServiceImplTest {
 
     @BeforeEach
     void setup() {
-        // spy 真实 service，覆盖 readCache/writeCache（RedisUtils 静态字段在无 Spring 环境 clinit 失败，不可 mockStatic）
-        service = spy(new TracePublicServiceImpl(
+        service = traceService(farmCycles);
+        tenantHelperMock = Mockito.mockStatic(TenantHelper.class);
+        tenantHelperMock.when(() -> TenantHelper.ignore(any(Supplier.class)))
+            .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(0)).get());
+    }
+
+    private TracePublicServiceImpl traceService(FarmCycleService cycleService) {
+        // RedisUtils 静态字段依赖 Spring，单测绕开缓存并执行真实聚合。
+        TracePublicServiceImpl traceService = spy(new TracePublicServiceImpl(
             traceCodeMapper, traceEventMapper, productInfoMapper, storeMapper,
             traceFarmNameMapper, traceUserNameMapper, tracePageConfigMapper, ossService, dictService,
             pigMapper, pigGrowthMapper, pigMarketingMapper, pigReceptionMapper, medRecordMapper, medicineMapper, sowDetailService,
             plotInfoMapper, plotZoneMapper, farmRecordsMapper, cropOrganicMapper, plotOrganicMapper,
             plantDetailsMapper, cropInfoMapper,
-            plantingRecordMapper, productProductionMapper, vegDisplayNameMapper, stockFlowMapper, farmCycles));
-        doReturn(null).when(service).readCache(anyString());       // 缓存恒未命中 → 每次走聚合
-        doNothing().when(service).writeCache(anyString(), any());  // 写缓存 no-op
-        // TenantHelper.ignore(Supplier) → 直接执行 supplier
-        tenantHelperMock = Mockito.mockStatic(TenantHelper.class);
-        tenantHelperMock.when(() -> TenantHelper.ignore(any(Supplier.class)))
-            .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(0)).get());
+            plantingRecordMapper, productProductionMapper, vegDisplayNameMapper, stockFlowMapper, cycleService));
+        doReturn(null).when(traceService).readCache(anyString());
+        doNothing().when(traceService).writeCache(anyString(), any());
+        return traceService;
     }
 
     @AfterEach
@@ -630,13 +634,13 @@ class TracePublicServiceImplTest {
             .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(1)).get());
         org.dromara.common.core.domain.dto.DictDataDTO d = new org.dromara.common.core.domain.dto.DictDataDTO();
         d.setDictValue("pest_control");
-        d.setDictLabel("病虫害防治");
+        d.setDictLabel("生物防治");
         when(dictService.getDictData("djs_farm_work_type")).thenReturn(List.of(d));
 
         PublicTraceVo vo = service.getByProduceCode(VEG_CODE);
 
         assertThat(vo.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkTypeLabel)
-            .containsExactly("病虫害防治", null);
+            .containsExactly("生物防治", null);
     }
 
     @Test
@@ -737,7 +741,7 @@ class TracePublicServiceImplTest {
     }
 
     @Test
-    void vegNonTransplantedCycleStartsAtPlantingAndEndsAtFirstHarvest() {
+    void vegNonTransplantedCycleStartsAtPlantingAndEndsAtRotation() {
         LocalDate sow = LocalDate.of(2026, 7, 10);
         LocalDate timelineHarvest = LocalDate.of(2026, 8, 15);
         LocalDate harvestStart = timelineHarvest.minusDays(3);
@@ -750,18 +754,20 @@ class TracePublicServiceImplTest {
         detail.setCropId(MATERIAL_ID);
         detail.setBeginActualdate(sow.minusDays(1));
         detail.setBeginHarvestdate(timelineHarvest.minusDays(1));
-        when(farmCycles.findForBatch("1001", PLOT_ID, MATERIAL_ID, List.of(), batch)).thenReturn(
-            new Cycle(detail, sow, null, sow.minusDays(2), harvestStart.plusDays(10), List.of(
+        LocalDate rotation = harvestStart.plusDays(10);
+        when(farmCycles.findForHarvestBatch("1001", PLOT_ID, List.of(), batch)).thenReturn(
+            new Cycle(detail, sow, null, sow.minusDays(2), rotation, List.of(
                 farm(1, "tillage_break", sow.minusDays(1)), farm(2, "planting", sow),
                 farm(3, "harvest_start", harvestStart), farm(4, "weed", harvestStart),
-                farm(5, "pest_control", harvestStart.plusDays(1)), farm(6, "rotation", harvestStart),
+                farm(5, "pest_control", harvestStart.plusDays(1)), farm(6, "rotation", rotation),
                 farm(7, "harvest", harvestStart), farm(8, "harvest_end", harvestStart),
-                farm(9, "harvest_activity", harvestStart))));
+                farm(9, "harvest_activity", harvestStart), farm(10, "irrigation", rotation),
+                farm(11, "fertilize", rotation.plusDays(1)))));
 
         PublicTraceVo result = service.getByProduceCode(VEG_CODE);
 
         assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType)
-            .containsExactly("harvest_start", "weed", "planting");
+            .containsExactly("irrigation", "pest_control", "harvest_start", "weed", "planting");
         assertThat(result.getPlotRecords()).allSatisfy(row -> assertThat(row.getDetail()).isNull());
         assertThat(result.getTimeline()).usingRecursiveComparison().isEqualTo(baseline.getTimeline());
         assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceTime)
@@ -817,7 +823,7 @@ class TracePublicServiceImplTest {
     void vegLegacyCycleWithoutPlantingOrSowingKeepsEarlierFarmRecords() {
         LocalDate begin = LocalDate.of(2026, 5, 15);
         LocalDate harvest = begin.plusDays(30);
-        stubVegFarmBatch(begin, harvest, harvest);
+        stubVegFarmBatch(begin.minusMonths(1), harvest, harvest);
         stubVegCycle(begin, harvest, 0, List.of(
             farm(1, "tillage_break", begin.minusDays(2)), farm(2, "harvest_start", harvest)));
 
@@ -825,6 +831,7 @@ class TracePublicServiceImplTest {
 
         assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceContent)
             .containsExactly("pack", "harvest", "sowing");
+        assertThat(nodeTime(result, "sowing")).isEqualTo(begin.atStartOfDay());
         assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType)
             .containsExactly("harvest_start", "tillage_break");
     }
@@ -855,32 +862,135 @@ class TracePublicServiceImplTest {
         detail.setCropId(MATERIAL_ID);
         detail.setBeginActualdate(begin);
         detail.setTransplantAdjusted(transplantAdjusted);
-        when(farmCycles.findForBatch("1001", PLOT_ID, MATERIAL_ID, List.of(), harvest)).thenReturn(
+        when(farmCycles.findForHarvestBatch("1001", PLOT_ID, List.of(), harvest)).thenReturn(
             new Cycle(detail, begin, null, begin, null, records));
     }
 
     @Test
-    void vegFarmRecordsCutoffWithoutHarvestStartUsesActualThenWarehouseThenBatch() {
-        LocalDate sow = LocalDate.of(2026, 7, 10);
-        LocalDate first = LocalDate.of(2026, 8, 12);
-        LocalDate warehouse = first.plusDays(1);
-        LocalDate batch = first.plusDays(2);
-        PlantingRecord planting = stubVegFarmBatch(sow, warehouse, batch);
-        PlantDetails detail = new PlantDetails();
-        detail.setId(11L);
-        detail.setBeginHarvestdate(first);
-        when(farmCycles.findForBatch("1001", PLOT_ID, MATERIAL_ID, List.of(), batch)).thenReturn(
-            new Cycle(detail, sow, null, sow, null, List.of(
-                farm(1, "weed", first), farm(2, "irrigation", warehouse), farm(3, "fertilize", batch))));
+    void vegHarvestInboundCropSelectsRapeWithoutFallingBackToPepperPlanting() {
+        LocalDateTime harvest = LocalDateTime.of(2026, 12, 16, 11, 26);
+        stubOverlappingPepperAndRape(harvest, harvest.plusMinutes(1), RAPE_CROP_ID);
 
-        assertThat(service.getByProduceCode(VEG_CODE).getPlotRecords())
-            .extracting(PublicTraceVo.PlotRecordRow::getDate).containsExactly(first);
-        detail.setBeginHarvestdate(null);
-        assertThat(service.getByProduceCode(VEG_CODE).getPlotRecords())
-            .extracting(PublicTraceVo.PlotRecordRow::getDate).containsExactly(warehouse, first);
-        planting.setHarvestDate(null);
-        assertThat(service.getByProduceCode(VEG_CODE).getPlotRecords())
-            .extracting(PublicTraceVo.PlotRecordRow::getDate).containsExactly(batch, warehouse, first);
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(result.getTimeline()).extracting(PublicTraceVo.TimelineNode::getTraceContent,
+                PublicTraceVo.TimelineNode::getTraceTime)
+            .containsExactly(tuple("pack", harvest.plusMinutes(1)), tuple("harvest", harvest),
+                tuple("transplanting", LocalDate.of(2026, 11, 18).atStartOfDay()),
+                tuple("seed_sow", LocalDate.of(2026, 11, 16).atStartOfDay()));
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType,
+                PublicTraceVo.PlotRecordRow::getDate)
+            .containsExactly(tuple("harvest_start", LocalDate.of(2026, 12, 16)),
+                tuple("pest_control", LocalDate.of(2026, 12, 15)),
+                tuple("pruning", LocalDate.of(2026, 12, 14)),
+                tuple("weed", LocalDate.of(2026, 12, 13)),
+                tuple("irrigation", LocalDate.of(2026, 12, 12)),
+                tuple("water_fertilize", LocalDate.of(2026, 12, 11)),
+                tuple("transplanting", LocalDate.of(2026, 11, 18)),
+                tuple("sowing", LocalDate.of(2026, 11, 16)));
+        for (AbstractWrapper<?, ?, ?> query : capturedPlantingQueries(4)) {
+            assertThat(query.getTargetSql()).contains("crop_id IN (?)");
+            assertThat(query.getParamNameValuePairs().values()).contains(RAPE_CROP_ID);
+        }
+        Mockito.verify(plantingRecordMapper, Mockito.never()).selectOutsourceSourceCropIds(any(), any(), any());
+    }
+
+    @Test
+    void vegLegacyInboundSelectsHarvestingPepperBeforeRapeStartsHarvesting() {
+        LocalDateTime harvest = LocalDateTime.of(2026, 11, 28, 11, 26);
+        stubOverlappingPepperAndRape(harvest, LocalDateTime.of(2026, 12, 16, 11, 27), null);
+
+        PublicTraceVo result = service.getByProduceCode(VEG_CODE);
+
+        assertThat(nodeTime(result, "sowing")).isEqualTo(LocalDate.of(2026, 8, 15).atStartOfDay());
+        assertThat(nodeTime(result, "seed_sow")).isNull();
+        assertThat(nodeTime(result, "transplanting")).isNull();
+        assertThat(result.getPlotRecords()).extracting(PublicTraceVo.PlotRecordRow::getWorkType,
+                PublicTraceVo.PlotRecordRow::getDate)
+            .containsExactly(tuple("irrigation", LocalDate.of(2026, 12, 16)),
+                tuple("fertilize", LocalDate.of(2026, 11, 15)),
+                tuple("harvest_start", LocalDate.of(2026, 9, 4)),
+                tuple("weed", LocalDate.of(2026, 8, 23)),
+                tuple("planting", LocalDate.of(2026, 8, 15)));
+    }
+
+    private static final long PEPPER_CROP_ID = 601L;
+    private static final long RAPE_CROP_ID = 602L;
+
+    @SuppressWarnings("unchecked")
+    private void stubOverlappingPepperAndRape(LocalDateTime harvest, LocalDateTime packTime, Long inboundCropId) {
+        LocalDate pepperPlant = LocalDate.of(2026, 8, 15);
+        LocalDate pepperHarvest = LocalDate.of(2026, 9, 4);
+        LocalDate rapePlant = LocalDate.of(2026, 11, 18);
+        LocalDate rapeHarvest = LocalDate.of(2026, 12, 16);
+        PlantingRecord pepperPlanting = stubVegFarmBatch(pepperPlant, pepperHarvest, packTime.toLocalDate());
+        pepperPlanting.setCropId(PEPPER_CROP_ID);
+        when(plantingRecordMapper.selectOne(any(Wrapper.class))).thenAnswer(invocation -> {
+            LambdaQueryWrapper<PlantingRecord> query = invocation.getArgument(0);
+            String sql = query.getSqlSegment();
+            return sql.contains("product_id") || sql.contains("crop_id") ? null : pepperPlanting;
+        });
+
+        ProductProduction pack = new ProductProduction();
+        pack.setTraceCode(VEG_CODE);
+        pack.setMaterialId(MATERIAL_ID);
+        pack.setProduceTime(java.sql.Timestamp.valueOf(packTime));
+        when(productProductionMapper.selectOne(any(Wrapper.class))).thenReturn(pack);
+
+        StockFlow pick = pickFlow(PICK_LOCATION_ID);
+        pick.setFlowDate(java.sql.Timestamp.valueOf(harvest.plusSeconds(15)));
+        StockFlow inbound = new StockFlow();
+        inbound.setWarehouseId(PICK_LOCATION_ID);
+        inbound.setProductId(MATERIAL_ID);
+        inbound.setPlotId(PLOT_ID);
+        inbound.setFlowType("veg_stock_in");
+        inbound.setInoutType("IN");
+        inbound.setFlowDate(java.sql.Timestamp.valueOf(harvest));
+        inbound.setCropId(inboundCropId);
+        when(stockFlowMapper.selectOne(any(Wrapper.class))).thenReturn(pick, inbound);
+
+        PlantDetails pepper = cropDetail(1L, PEPPER_CROP_ID, pepperPlant, pepperHarvest);
+        PlantDetails rape = cropDetail(2L, RAPE_CROP_ID, rapePlant, rapeHarvest);
+        when(plantDetailsMapper.selectList(any(Wrapper.class))).thenReturn(List.of(rape, pepper));
+        when(farmRecordsMapper.selectList(any(Wrapper.class))).thenReturn(List.of(
+            cropFarm(1, "planting", pepperPlant, pepper, true),
+            cropFarm(2, "weed", LocalDate.of(2026, 8, 23), pepper, false),
+            cropFarm(3, "harvest_start", pepperHarvest, pepper, false),
+            cropFarm(4, "fertilize", LocalDate.of(2026, 11, 15), pepper, false),
+            cropFarm(5, "sowing", rapePlant.minusDays(2), rape, true),
+            cropFarm(6, "transplanting", rapePlant, rape, true),
+            cropFarm(7, "water_fertilize", rapeHarvest.minusDays(5), rape, false),
+            cropFarm(8, "irrigation", rapeHarvest.minusDays(4), rape, false),
+            cropFarm(9, "weed", rapeHarvest.minusDays(3), rape, false),
+            cropFarm(10, "pruning", rapeHarvest.minusDays(2), rape, false),
+            cropFarm(11, "pest_control", rapeHarvest.minusDays(1), rape, false),
+            cropFarm(12, "irrigation", rapeHarvest, pepper, false),
+            cropFarm(13, "harvest_end", rapeHarvest, pepper, true),
+            cropFarm(14, "rotation", rapeHarvest, pepper, true),
+            cropFarm(15, "harvest_start", rapeHarvest, rape, false),
+            cropFarm(16, "fertilize", rapeHarvest.plusDays(1), pepper, true)));
+        service = traceService(new FarmCycleService(plantDetailsMapper, farmRecordsMapper));
+    }
+
+    private PlantDetails cropDetail(long id, long cropId, LocalDate planting, LocalDate harvest) {
+        PlantDetails detail = new PlantDetails();
+        detail.setId(id);
+        detail.setPlotId(PLOT_ID);
+        detail.setCropId(cropId);
+        detail.setBeginActualdate(planting);
+        detail.setBeginHarvestdate(harvest);
+        detail.setTransplantAdjusted(0);
+        return detail;
+    }
+
+    private FarmRecords cropFarm(long id, String type, LocalDate date, PlantDetails detail, boolean linked) {
+        FarmRecords row = farm(id, type, date);
+        row.setPlotId(PLOT_ID);
+        row.setCropId(detail.getCropId());
+        if (linked) {
+            row.setPlantDetailId(detail.getId());
+        }
+        return row;
     }
 
     private PlantingRecord stubVegFarmBatch(LocalDate sow, LocalDate harvest, LocalDate batch) {
