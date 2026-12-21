@@ -55,7 +55,7 @@ public class PickActivityVo implements Serializable {
     @ExcelProperty(value = "销售重量(kg)")
     private BigDecimal saleWeight;
 
-    /** 毛菜处理间量（pick_dest='veg_fresh'，kg）。 */
-    @ExcelProperty(value = "毛菜处理间量(kg)")
+    /** 毛菜间入库量（pick_dest='veg_fresh'，kg）。 */
+    @ExcelProperty(value = "毛菜间入库量(kg)")
     private BigDecimal vegFreshWeight;
 }

@@ -12,6 +12,7 @@ import java.sql.Date;
 import java.util.List;
 
 import static org.dromara.djs.warehouse.veg.mapper.PlantingRecordMapper.EXCLUDE_ACTIVITY_SEASON;
+import static org.dromara.djs.warehouse.veg.mapper.PlantingRecordMapper.ORDINARY_PROCESS_SOURCE;
 
 /**
  * 毛菜处理汇总 Mapper（WMS-VEG-001）。
@@ -120,7 +121,7 @@ public interface VegetableHandleMapper extends BaseMapperPlus<VegetableHandle, V
         + " HAVING SUM(CASE WHEN p.handle_status <> 'done' THEN 1 ELSE 0 END) > 0"
         + " ORDER BY MAX(p.data_date) DESC";
 
-    @Select(CROP_AGG_SQL + " AND p.tenant_id='1001' " + EXCLUDE_ACTIVITY_SEASON + CROP_AGG_GROUP)
+    @Select(CROP_AGG_SQL + " AND p.tenant_id='1001' " + ORDINARY_PROCESS_SOURCE + CROP_AGG_GROUP)
     List<VegCropVo> selectCropAggList();
 
     @Select(CROP_AGG_SQL + " AND p.tenant_id=#{tenantId} " + EXCLUDE_ACTIVITY_SEASON + CROP_AGG_GROUP)

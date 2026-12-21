@@ -89,8 +89,12 @@ class VegInoutWorkbenchControllerTest {
             var validator = factory.getValidator();
             VegInFinishBo finish = new VegInFinishBo();
             assertThat(validator.validate(finish)).extracting(v -> v.getPropertyPath().toString())
-                .containsExactly("plantingRecordId");
+                .containsExactly("singleSource");
             finish.setPlantingRecordId(501L);
+            assertThat(validator.validate(finish)).isEmpty();
+            finish.setPlantDetailId(502L);
+            assertThat(validator.validate(finish)).isNotEmpty();
+            finish.setPlantingRecordId(null);
             assertThat(validator.validate(finish)).isEmpty();
 
             VegInSubmitBo submit = new VegInSubmitBo();

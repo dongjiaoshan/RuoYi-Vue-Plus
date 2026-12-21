@@ -694,6 +694,7 @@ class FarmRecordsServiceImplTest {
         // picking 方向不写 end_harvestdate（完成日期归 completed 方向独占），班组落 harvest_by
         assertThat(sqlSet).doesNotContain("end_harvestdate");
         assertThat(sqlSet).contains("harvest_by");
+        assertThat(sqlSet).contains("activity_in_finished_at");
         assertThat(uw.getParamNameValuePairs().values())
             .contains(LocalDate.of(2026, 7, 20), "picking", 10L);
         ArgumentCaptor<FarmRecords> records = ArgumentCaptor.forClass(FarmRecords.class);

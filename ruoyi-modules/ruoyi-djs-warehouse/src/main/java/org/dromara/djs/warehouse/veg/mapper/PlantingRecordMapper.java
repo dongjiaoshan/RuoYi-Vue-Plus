@@ -29,13 +29,19 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
                    p.harvest_date IN (d.begin_harvestdate, d.end_harvestdate)
                    OR (d.begin_actualdate IS NULL AND d.begin_harvestdate IS NULL AND d.end_harvestdate IS NULL))))
         """;
-    String EXCLUDE_ACTIVITY_SEASON = """
-        AND NOT EXISTS (SELECT 1 FROM t_plant_plant_details d WHERE
-        """ + SAME_HARVEST_SEASON + " AND d.is_pick = 1) ";
+    String ACTIVITY_SEASON = "EXISTS (SELECT 1 FROM t_plant_plant_details d WHERE "
+        + SAME_HARVEST_SEASON + " AND d.is_pick = 1)";
+    String EXCLUDE_ACTIVITY_SEASON = " AND NOT " + ACTIVITY_SEASON;
+    // 转活动前实际称重的普通来源继续参与毛菜处理；活动新入库不挂 planting_record 来源。
+    String CONVERTED_ORDINARY_SOURCE = "(EXISTS (SELECT 1 FROM t_plant_plant_details d WHERE "
+        + SAME_HARVEST_SEASON + " AND d.is_pick = 1 AND d.activity_switched_at IS NOT NULL)"
+        + " AND EXISTS (SELECT 1 FROM t_warehouse_vegetable_handle old_h WHERE old_h.planting_record_id = p.id"
+        + " AND old_h.tenant_id = p.tenant_id AND old_h.del_flag = '0' AND old_h.picked_weight > 0))";
+    String ORDINARY_PROCESS_SOURCE = " AND (NOT " + ACTIVITY_SEASON + " OR " + CONVERTED_ORDINARY_SOURCE + ")";
 
     @InterceptorIgnore(tenantLine = "true")
     @Select("""
-        SELECT d.id, d.is_pick, d.harvest_status
+        SELECT d.id, d.is_pick, d.harvest_status, d.activity_switched_at
           FROM t_warehouse_planting_record p
           JOIN t_plant_plant_details d ON
         """ + SAME_HARVEST_SEASON + """
@@ -66,9 +72,7 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
         + "  LEFT JOIN t_warehouse_vegetable_handle h "
         + "         ON h.planting_record_id = p.id AND h.del_flag='0'"
         + " WHERE p.del_flag='0' AND p.handle_status <> 'done'"
-        + "   AND NOT EXISTS (SELECT 1 FROM t_plant_plant_details d"
-        + "        WHERE d.plot_id = p.plot_id AND d.crop_id = p.crop_id"
-        + "          AND d.is_pick = 1 AND d.del_flag = '0')"
+        + ORDINARY_PROCESS_SOURCE
         + " ORDER BY p.data_date DESC, p.id DESC LIMIT 50")
     List<PendingPlantingRecordVo> selectPendingList();
 
@@ -168,7 +172,7 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
         + "               AND cpp.del_flag='0' AND cpp.tenant_id='1001'"
         + "              WHERE cp.crop_id = p.crop_id AND cp.del_flag='0' AND cp.tenant_id='1001')"
         + "            THEN 1 ELSE 0 END AS hasRelatedProduct,"
-        + "       CASE WHEN h.is_weighed=1 THEN 'done' ELSE 'pending' END AS weighStatus,"
+        + "       CASE WHEN h.is_weighed=1 OR " + CONVERTED_ORDINARY_SOURCE + " THEN 'done' ELSE 'pending' END AS weighStatus,"
         + "       CASE WHEN h.is_finish=1 THEN 'done' ELSE 'pending' END AS processStatus,"
         + "       h.id AS handleId"
         + "  FROM t_warehouse_planting_record p"
@@ -188,7 +192,7 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
         + " WHERE p.del_flag='0' AND p.crop_id=#{cropId} ";
     String PLOT_DETAIL_ORDER = " ORDER BY p.data_date DESC, p.id DESC";
 
-    @Select(PLOT_DETAIL_SQL + " AND p.tenant_id='1001' " + EXCLUDE_ACTIVITY_SEASON + PLOT_DETAIL_ORDER)
+    @Select(PLOT_DETAIL_SQL + " AND p.tenant_id='1001' " + ORDINARY_PROCESS_SOURCE + PLOT_DETAIL_ORDER)
     List<VegPlotDetailVo> selectPlotDetailByCrop(@Param("cropId") Long cropId);
 
     @Select(PLOT_DETAIL_SQL + " AND p.tenant_id=#{tenantId} AND COALESCE(h.is_weighed, 0) != 1 "

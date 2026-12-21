@@ -21,6 +21,7 @@ import org.dromara.djs.warehouse.flow.mapper.StockFlowMapper;
 import org.dromara.djs.warehouse.inout.domain.bo.*;
 import org.dromara.djs.warehouse.inout.domain.vo.CutWorkbenchBarVo;
 import org.dromara.djs.warehouse.inout.domain.vo.CutStoreDemandVo;
+import org.dromara.djs.warehouse.inout.domain.vo.CutMaterialDemandWeightVo;
 import org.dromara.djs.warehouse.inout.mapper.InoutWorkbenchMapper;
 import org.dromara.djs.warehouse.location.domain.LocationInfo;
 import org.dromara.djs.warehouse.location.mapper.LocationInfoMapper;
@@ -100,6 +101,24 @@ class InoutWorkbenchServiceTest {
         assertThat(result.receiptId()).isEqualTo(500L);
         assertThat(result.requestId()).isEqualTo(KEY);
         verifyNoInteractions(inhouseMapper, burnService, productionService, stockService, barMapper);
+    }
+    @Test void cutProductsAttachTodayDemandByMaterialAndPreserveUnknownWeights() {
+        CutProductTypeVo pending = new CutProductTypeVo();
+        pending.setProductId(2L);
+        CutProductTypeVo fulfilled = new CutProductTypeVo();
+        fulfilled.setProductId(3L);
+        CutProductTypeVo unconfigured = new CutProductTypeVo();
+        unconfigured.setProductId(4L);
+        when(cutService.queryCutProductTypes()).thenReturn(List.of(pending, fulfilled, unconfigured));
+        when(workbenchMapper.selectTodayCutMaterialDemandWeights(any())).thenReturn(List.of(
+            new CutMaterialDemandWeightVo(2L, new BigDecimal("2.375")),
+            new CutMaterialDemandWeightVo(4L, null)));
+
+        assertThat(service.cutProducts()).containsExactly(pending, fulfilled, unconfigured);
+        assertThat(pending.getTodayRemainingDemandWeight()).isEqualByComparingTo("2.375");
+        assertThat(fulfilled.getTodayRemainingDemandWeight()).isEqualByComparingTo("0");
+        assertThat(unconfigured.getTodayRemainingDemandWeight()).isNull();
+        verify(workbenchMapper).selectTodayCutMaterialDemandWeights(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")));
     }
     @Test void cutCardsUseTheSameReceivingAgeForPickedAndUnpickedHalves() {
         var unpicked = new CutWorkbenchBarVo(); unpicked.setBarInfoId(1L); unpicked.setInhouseId(2L);

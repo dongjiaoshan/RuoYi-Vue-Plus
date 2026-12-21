@@ -125,6 +125,12 @@ public class AppletPickServiceImpl implements IAppletPickService {
         }
         boolean finish = Boolean.TRUE.equals(bo.getFinish());
         boolean activity = Integer.valueOf(IS_PICK_ACTIVITY).equals(detail.getIsPick());
+        if (activity && detail.getActivityInFinishedAt() != null) {
+            if (finish) {
+                return;
+            }
+            throw new ServiceException("该活动地块已完成入库处理，不能重新开始采摘");
+        }
         if ("completed".equals(detail.getHarvestStatus())) {
             if (!activity) {
                 throw new ServiceException("该地块已完成采摘");
@@ -253,14 +259,17 @@ public class AppletPickServiceImpl implements IAppletPickService {
         // 当月地块 = is_pick=2（非游客）且采摘窗口 [earliest, last] 与当月 [firstDay, lastDay] 相交的明细。
         List<PlantDetails> monthly = detailsMapper.selectList(
             new LambdaQueryWrapper<PlantDetails>()
-                .eq(PlantDetails::getIsPick, IS_PICK_NORMAL)
+                .and(w -> w.eq(PlantDetails::getIsPick, IS_PICK_NORMAL)
+                    .or(converted -> converted.isNotNull(PlantDetails::getActivitySwitchedAt)))
                 .le(PlantDetails::getEarliestHarvestdate, lastDay)
                 .ge(PlantDetails::getLastHarvestdate, firstDay)
                 .select(PlantDetails::getHarvestStatus, PlantDetails::getCropId,
-                    PlantDetails::getBeginHarvestdate, PlantDetails::getActualYield));
+                    PlantDetails::getBeginHarvestdate, PlantDetails::getActualYield,
+                    PlantDetails::getActivitySwitchedAt, PlantDetails::getOrdinaryYieldBeforeActivity));
 
-        long total = monthly.size();
-        long completed = monthly.stream().filter(d -> "completed".equals(d.getHarvestStatus())).count();
+        List<PlantDetails> ordinaryTasks = monthly.stream().filter(d -> d.getActivitySwitchedAt() == null).toList();
+        long total = ordinaryTasks.size();
+        long completed = ordinaryTasks.stream().filter(d -> "completed".equals(d.getHarvestStatus())).count();
         int rate = total == 0 ? 0 : (int) Math.round(completed * 100.0 / total);
 
         // 当月实际已采摘明细 = begin_harvestdate 落当月（真正开采过的，排除仅计划窗口相交的 pending 作物）。
@@ -277,7 +286,8 @@ public class AppletPickServiceImpl implements IAppletPickService {
         //   采收无「销售」去向，不补未结算销售量——销售是采摘活动(is_pick=1)概念，且销售流水按作物聚合
         //   无 is_pick 维度，若在此补加会把同作物采摘活动的销售误算进采收当月 KPI（row176 clean-QA 命中）。
         BigDecimal monthWeight = picked.stream()
-            .map(d -> d.getActualYield() == null ? BigDecimal.ZERO : d.getActualYield())
+            .map(d -> d.getActivitySwitchedAt() == null ? d.getActualYield() : d.getOrdinaryYieldBeforeActivity())
+            .map(weight -> weight == null ? BigDecimal.ZERO : weight)
             .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         PickSummaryVo vo = new PickSummaryVo();
@@ -382,7 +392,8 @@ public class AppletPickServiceImpl implements IAppletPickService {
                 .map(d -> netExpectedYield(d, cropTaskLossMap))
                 .reduce(BigDecimal.ZERO, BigDecimal::add));
             vo.setActualYield(rows.stream()
-                .map(d -> d.getActualYield() == null ? BigDecimal.ZERO : d.getActualYield())
+                .map(AppletPickServiceImpl::currentPickYield)
+                .map(weight -> weight == null ? BigDecimal.ZERO : weight)
                 .reduce(BigDecimal.ZERO, BigDecimal::add));
             result.add(vo);
         }
@@ -563,6 +574,15 @@ public class AppletPickServiceImpl implements IAppletPickService {
         return gross.subtract(loss).max(BigDecimal.ZERO);
     }
 
+    private static BigDecimal currentPickYield(PlantDetails detail) {
+        BigDecimal actual = detail.getActualYield();
+        BigDecimal ordinary = detail.getOrdinaryYieldBeforeActivity();
+        if (Integer.valueOf(IS_PICK_ACTIVITY).equals(detail.getIsPick()) && ordinary != null) {
+            return (actual == null ? BigDecimal.ZERO : actual).subtract(ordinary).max(BigDecimal.ZERO);
+        }
+        return actual;
+    }
+
     private List<PickTaskVo> enrichToVoList(List<PlantDetails> entities) {
         if (CollUtil.isEmpty(entities)) {
             return Collections.emptyList();
@@ -627,7 +647,7 @@ public class AppletPickServiceImpl implements IAppletPickService {
             vo.setEndHarvestdate(d.getEndHarvestdate());
             vo.setHarvestStatus(d.getHarvestStatus());
             vo.setExpectedYield(netExpectedYield(d, lossMap));
-            vo.setActualYield(d.getActualYield());
+            vo.setActualYield(currentPickYield(d));
             vo.setIsPick(d.getIsPick());
             // row223：采摘活动「录入完成/称重完成」持久标志——pick_settle_round>0 = 已结算（已录入完成）。
             //   mp 详情头卡据此从服务端恢复「采摘重量录入」按钮置灰态（重进页亦保持置灰）。

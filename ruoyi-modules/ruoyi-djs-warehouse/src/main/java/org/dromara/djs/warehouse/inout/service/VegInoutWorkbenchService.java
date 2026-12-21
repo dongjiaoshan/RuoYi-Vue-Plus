@@ -99,7 +99,7 @@ public class VegInoutWorkbenchService {
                 crops.put(crop.getCropId(), crop);
             }
         }
-        for (VegCropVo activity : activityCrops(tenant)) {
+        for (VegCropVo activity : activityCrops(workbenchMapper.selectActivityInCrops(tenant))) {
             crops.merge(activity.getCropId(), activity, (ordinary, extra) -> {
                 ordinary.setExpectedYield(nz(ordinary.getExpectedYield()).add(extra.getExpectedYield()));
                 ordinary.setHarvestWeight(nz(ordinary.getHarvestWeight()).add(extra.getHarvestWeight()));
@@ -113,7 +113,7 @@ public class VegInoutWorkbenchService {
     public List<PickActivityCropVo> pickActivityCrops() {
         String tenant = CropInfoMapper.pickTenant();
         LocalDate today = LocalDate.now(FARM_ZONE);
-        List<VegCropVo> crops = activityCrops(tenant);
+        List<VegCropVo> crops = activityCrops(workbenchMapper.selectActivityCrops(tenant));
         if (crops.isEmpty()) {
             return List.of();
         }
@@ -126,8 +126,7 @@ public class VegInoutWorkbenchService {
                 sales.getOrDefault(crop.getCropId(), BigDecimal.ZERO))).toList();
     }
 
-    private List<VegCropVo> activityCrops(String tenant) {
-        List<VegCropVo> crops = workbenchMapper.selectActivityCrops(tenant);
+    private List<VegCropVo> activityCrops(List<VegCropVo> crops) {
         if (!crops.isEmpty()) {
             List<String> urls = imageUrlResolver.resolveList(crops.stream()
                 .map(crop -> new ImageUrlResolver.Item(crop.getImageOssId(), "vegetable")).toList());
@@ -152,7 +151,7 @@ public class VegInoutWorkbenchService {
             }).toList();
             for (var plot : activityPlots) {
                 plots.add(VegInPlotVo.activity(plot.detailId(), plot.plotId(), plot.plotCode(), plot.expectYield(),
-                    plot.harvestWeight(), products));
+                    plot.harvestWeight(), products, plot.harvestCompleted()));
             }
         }
         return plots;
@@ -218,6 +217,12 @@ public class VegInoutWorkbenchService {
 
     /** 处理完成：0 kg + 地块称重完成，种植采收未完成 / 已收口由采摘录入入口拒绝。 */
     public Long finishIn(VegInFinishBo bo) {
+        if (!bo.isSingleSource()) {
+            throw new ServiceException("请选择一个采摘地块");
+        }
+        if (bo.getPlantDetailId() != null) {
+            return vegHandleService.finishPickActivityIn(bo.getPlantDetailId());
+        }
         requirePlot(bo.getPlantingRecordId());
         // 0 kg 只收口称重状态，不产生班组绩效；沿用采摘录入对空班组 / 默认绩效的处理。
         HarvestSubmitBo harvest = harvest(bo.getPlantingRecordId(), List.of(), null);

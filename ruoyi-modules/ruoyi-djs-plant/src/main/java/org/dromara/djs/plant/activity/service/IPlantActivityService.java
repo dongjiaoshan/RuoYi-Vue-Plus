@@ -13,6 +13,9 @@ public interface IPlantActivityService {
 
     List<PickPlot> listPickPlots(Long cropId);
 
+    /** 采摘完成后收口活动地块的仓库入库，不改变采摘产量、库存或农事记录。 */
+    Long finishActivityIntake(Long detailId);
+
     record PickPlot(Long detailId, Long plotId, String plotCode) {
     }
 

@@ -2,6 +2,7 @@ package org.dromara.djs.plant.activity.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.dromara.common.core.exception.ServiceException;
+import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.djs.common.base.DjsBaseServiceImpl;
 import org.dromara.djs.plant.activity.domain.PlantActivity;
 import org.dromara.djs.plant.activity.domain.PlantActivityAllocation;
@@ -11,6 +12,7 @@ import org.dromara.djs.plant.activity.mapper.PlantActivityMapper;
 import org.dromara.djs.plant.activity.service.IPlantActivityService;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.plan.mapper.PlantDetailsMapper;
+import org.dromara.djs.plant.plan.domain.PlantDetails;
 import org.dromara.djs.plant.team.service.PlantTeamLinkService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -47,6 +49,29 @@ public class PlantActivityServiceImpl extends DjsBaseServiceImpl<PlantActivityMa
     @Override
     public List<PickPlot> listPickPlots(Long cropId) {
         return detailsMapper.selectActivePickPlots(CropInfoMapper.pickTenant(), cropId, false);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Long finishActivityIntake(Long detailId) {
+        String tenant = CropInfoMapper.pickTenant();
+        PlantDetails candidate = detailsMapper.selectById(detailId);
+        if (candidate == null || !tenant.equals(candidate.getTenantId())) {
+            throw new ServiceException("该活动地块已不可录入，请刷新后重试");
+        }
+        cropMapper.lockForPick(candidate.getCropId());
+        PlantDetails plot = detailsMapper.selectActivityIntakePlotForUpdate(tenant, detailId);
+        if (plot == null) {
+            throw new ServiceException("该活动地块已不可录入，请刷新后重试");
+        }
+        if (!"completed".equals(plot.getHarvestStatus())) {
+            throw new ServiceException("请先完成地块采收操作");
+        }
+        if (plot.getActivityInFinishedAt() == null
+            && detailsMapper.finishActivityIntake(tenant, detailId, LoginHelper.getUserId()) != 1) {
+            throw new ServiceException("该活动地块已不可录入，请刷新后重试");
+        }
+        return detailId;
     }
 
     @Override

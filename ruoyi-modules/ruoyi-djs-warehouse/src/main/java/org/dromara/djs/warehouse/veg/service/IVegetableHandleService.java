@@ -102,6 +102,8 @@ public interface IVegetableHandleService {
 
     List<PickPlot> listPickActivityPlots(Long cropId);
 
+    Long finishPickActivityIn(Long plantDetailId);
+
     List<VegCropVo> listOrdinaryInCrops();
 
     List<VegPlotDetailVo> listOrdinaryInPlots(Long cropId);

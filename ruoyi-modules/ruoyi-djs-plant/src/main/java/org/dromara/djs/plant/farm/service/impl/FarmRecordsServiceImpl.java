@@ -920,6 +920,8 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
                 uw.set(PlantDetails::getEndHarvestdate, bo.getAdjustDate());
                 uw.setSql("average_yield = CASE WHEN plot_area > 0 THEN ROUND(actual_yield / plot_area, 3) ELSE NULL END");
             } else {
+                // 重新开始采摘活动时恢复该地块的仓库入库入口，保留原有重量及流水。
+                uw.set(PlantDetails::getActivityInFinishedAt, null);
                 // row160④：首次采摘录入（待采摘 → 采摘中）时把所选班组回写 plant_details.harvest_by，
                 // 作为「首次采摘录入班组」权威源。第二次录入（采摘中 → 采摘完成）时前端读回该班组预填并锁定，
                 // 保证同一地块二次录入班组默认第一次的且不可调整。完成态不再改写班组。

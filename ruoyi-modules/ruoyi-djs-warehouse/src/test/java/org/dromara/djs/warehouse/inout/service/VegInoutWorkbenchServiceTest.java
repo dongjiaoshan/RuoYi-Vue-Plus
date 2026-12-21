@@ -170,7 +170,7 @@ class VegInoutWorkbenchServiceTest {
         ordinary.setWeighStatus("pending");
         when(vegHandleService.listOrdinaryInPlots(101L)).thenReturn(List.of(ordinary));
         when(workbenchMapper.selectActivityPlots("1001", 101L)).thenReturn(List.of(
-            new VegInoutWorkbenchMapper.ActivityPlot(501L, 9L, "P09", new BigDecimal("12"), new BigDecimal("5"))));
+            new VegInoutWorkbenchMapper.ActivityPlot(501L, 9L, "P09", new BigDecimal("12"), new BigDecimal("5"), false)));
         CropProductVo product = new CropProductVo();
         product.setProductId(PRODUCT);
         product.setProductName("黄瓜");
@@ -307,6 +307,16 @@ class VegInoutWorkbenchServiceTest {
         assertThat(sent.getValue().getTeamIds()).isEmpty();
         assertThat(sent.getValue().getPerfPercent()).isNull();
         verifyNoInteractions(teamService);
+    }
+
+    @Test
+    void activityFinishUsesOnlyPlantDetailAndNoOrdinaryWeighing() {
+        VegInFinishBo bo = new VegInFinishBo();
+        bo.setPlantDetailId(501L);
+        when(vegHandleService.finishPickActivityIn(501L)).thenReturn(501L);
+        assertThat(service.finishIn(bo)).isEqualTo(501L);
+        verify(vegHandleService).finishPickActivityIn(501L);
+        verify(vegHandleService, never()).submitHarvest(any());
     }
 
     @Test

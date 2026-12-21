@@ -46,6 +46,8 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 
 /** 工作台只编排现有记账服务。整猪锁、回执唯一键和库存原子扣减共同保护一次操作。 */
@@ -70,9 +72,20 @@ public class InoutWorkbenchService {
 
     public List<BarPendingVo> burnPigs() { return burnService.queryPendingBars(); }
     public List<BurnProductTypeVo> burnProducts(Long barInfoId) { return burnService.queryProductTypes(barInfoId); }
-    public List<CutProductTypeVo> cutProducts() { return cutService.queryCutProductTypes(); }
+    public List<CutProductTypeVo> cutProducts() {
+        List<CutProductTypeVo> products = cutService.queryCutProductTypes();
+        if (products.isEmpty()) {
+            return products;
+        }
+        Map<Long, BigDecimal> demandWeights = new HashMap<>();
+        workbenchMapper.selectTodayCutMaterialDemandWeights(LocalDate.now(ZoneId.of("Asia/Shanghai")))
+            .forEach(demand -> demandWeights.put(demand.materialProductId(), demand.remainingWeight()));
+        products.forEach(product -> product.setTodayRemainingDemandWeight(
+            demandWeights.getOrDefault(product.getProductId(), BigDecimal.ZERO)));
+        return products;
+    }
     public List<CutStoreDemandVo> cutStoreDemands(Long materialProductId) {
-        if (materialProductId == null || cutProducts().stream().noneMatch(p -> Objects.equals(p.getProductId(), materialProductId))) {
+        if (materialProductId == null || cutService.queryCutProductTypes().stream().noneMatch(p -> Objects.equals(p.getProductId(), materialProductId))) {
             throw new ServiceException("请选择有效的分割原材料");
         }
         return workbenchMapper.selectCutStoreDemands(materialProductId, java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")));
@@ -187,7 +200,7 @@ public class InoutWorkbenchService {
         requireBar(barId);
         receipt = flowMapper.selectRequestReceipt(key);
         if (receipt != null) { return replayCut(receipt, hash, bo.getCutRecordId()); }
-        CutProductTypeVo product = cutProducts().stream().filter(p -> Objects.equals(p.getProductId(), bo.getProductId()))
+        CutProductTypeVo product = cutService.queryCutProductTypes().stream().filter(p -> Objects.equals(p.getProductId(), bo.getProductId()))
             .findFirst().orElseThrow(() -> new ServiceException("请选择有效的分割产品"));
         validateOutDest(bo.getDestination(), bo.getOutDest());
         CutStoreDemandVo demand = null;

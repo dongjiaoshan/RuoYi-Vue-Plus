@@ -6,10 +6,37 @@ import java.math.BigDecimal;
 import org.dromara.djs.warehouse.inout.domain.vo.CutWorkbenchBarVo;
 import org.dromara.djs.warehouse.inout.domain.vo.RecentOutDestVo;
 import org.dromara.djs.warehouse.inout.domain.vo.CutStoreDemandVo;
+import org.dromara.djs.warehouse.inout.domain.vo.CutMaterialDemandWeightVo;
 import java.time.LocalDate;
 import java.util.List;
 
 public interface InoutWorkbenchMapper {
+    /**
+     * 原料卡门店需求为今日可履约需求尚未送至发货月台的 KG 数。
+     * shipped_count 在打包送月台时已经扣减需求（不是到店量）。计件需求按每份原料用量折算。
+     * 没有剩余需求的原料不返回；有剩余需求但缺少计量规则的原料返回 null，避免误报已满足。
+     */
+    @Select("""
+        SELECT p.product_material AS material_product_id,
+               CASE WHEN SUM(CASE WHEN LOWER(TRIM(COALESCE(NULLIF(dm.product_unit,''),p.product_unit))) IN ('kg','公斤') THEN 0
+                                  WHEN p.material_num > 0 THEN 0 ELSE 1 END) > 0 THEN NULL
+                    ELSE SUM((dm.demand_quantity - COALESCE(dm.shipped_count,0)) *
+                             CASE WHEN LOWER(TRIM(COALESCE(NULLIF(dm.product_unit,''),p.product_unit))) IN ('kg','公斤')
+                                  THEN 1 ELSE p.material_num END)
+               END AS remaining_weight
+        FROM t_warehouse_demand_manage dm
+        JOIN t_warehouse_product_info p ON p.id=dm.product_id AND p.tenant_id=dm.tenant_id
+        JOIN t_md_store s ON s.id=dm.store_id AND s.tenant_id=dm.tenant_id AND s.del_flag='0'
+        WHERE dm.tenant_id='1001' AND dm.del_flag='0'
+          AND dm.demand_date=#{today}
+          AND dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED')
+          AND dm.demand_quantity>COALESCE(dm.shipped_count,0)
+          AND p.del_flag='0' AND p.belong_type='pork' AND p.product_attr=1
+          AND p.product_material IS NOT NULL
+        GROUP BY p.product_material
+        """)
+    List<CutMaterialDemandWeightVo> selectTodayCutMaterialDemandWeights(@Param("today") LocalDate today);
+
     @Select("""
         WITH eligible AS (
           SELECT p.tenant_id, dm.store_id, s.store_name, p.id AS product_id, p.product_name, p.product_unit,

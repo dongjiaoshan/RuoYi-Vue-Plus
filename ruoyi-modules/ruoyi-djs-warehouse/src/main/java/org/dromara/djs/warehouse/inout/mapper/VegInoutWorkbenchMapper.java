@@ -14,6 +14,7 @@ import java.util.List;
 
 import static org.dromara.djs.plant.plan.mapper.PlantDetailsMapper.ACTIVE_PICK_PLOT_WHERE;
 import static org.dromara.djs.plant.plan.mapper.PlantDetailsMapper.PICK_PLOT_JOIN;
+import static org.dromara.djs.plant.plan.mapper.PlantDetailsMapper.PENDING_ACTIVITY_IN_WHERE;
 import static org.dromara.djs.warehouse.veg.mapper.PlantingRecordMapper.EXCLUDE_ACTIVITY_SEASON;
 
 /** 果蔬工作台列表查询及出库完成事务的锁定读（V6 row282/283/293）。 */
@@ -59,28 +60,38 @@ public interface VegInoutWorkbenchMapper {
         + EXCLUDE_ACTIVITY_SEASON)
     List<Long> selectCropIdsWithPendingWeigh(@Param("tenantId") String tenantId);
 
-    @InterceptorIgnore(tenantLine = "true")
-    @Select("""
+    String ACTIVITY_CROP_SELECT = """
         SELECT c.id AS crop_id, c.crop_name, c.image_oss_id,
                COALESCE(SUM(p.plot_area * c.predicted_per), 0) AS expected_yield,
                COALESCE(SUM(d.actual_yield), 0) AS harvest_weight,
                COUNT(*) AS pending_plot_count
         """ + PICK_PLOT_JOIN + """
           JOIN t_plant_crop_info c ON c.id = d.crop_id AND c.tenant_id = d.tenant_id AND c.del_flag = '0'
-        """ + ACTIVE_PICK_PLOT_WHERE + """
+        """;
+    String ACTIVITY_CROP_GROUP = """
          GROUP BY c.id, c.crop_name, c.image_oss_id
          ORDER BY c.crop_name, c.id
-        """)
+        """;
+
+    /** 采摘活动销售只包含采摘中地块。 */
+    @InterceptorIgnore(tenantLine = "true")
+    @Select(ACTIVITY_CROP_SELECT + ACTIVE_PICK_PLOT_WHERE + ACTIVITY_CROP_GROUP)
     List<VegCropVo> selectActivityCrops(@Param("tenantId") String tenantId);
+
+    /** 果蔬入库还包含采摘已完成但尚未收口的活动地块。 */
+    @InterceptorIgnore(tenantLine = "true")
+    @Select(ACTIVITY_CROP_SELECT + PENDING_ACTIVITY_IN_WHERE + ACTIVITY_CROP_GROUP)
+    List<VegCropVo> selectActivityInCrops(@Param("tenantId") String tenantId);
 
     @InterceptorIgnore(tenantLine = "true")
     @Select("""
         SELECT d.id AS detail_id, d.plot_id, p.plot_code,
                COALESCE(p.plot_area * c.predicted_per, 0) AS expect_yield,
-               COALESCE(d.actual_yield, 0) AS harvest_weight
+               COALESCE(d.actual_yield, 0) AS harvest_weight,
+               d.harvest_status = 'completed' AS harvest_completed
         """ + PICK_PLOT_JOIN + """
           JOIN t_plant_crop_info c ON c.id = d.crop_id AND c.tenant_id = d.tenant_id AND c.del_flag = '0'
-        """ + ACTIVE_PICK_PLOT_WHERE + " AND d.crop_id = #{cropId} ORDER BY p.plot_code, d.id")
+        """ + PENDING_ACTIVITY_IN_WHERE + " AND d.crop_id = #{cropId} ORDER BY p.plot_code, d.id")
     List<ActivityPlot> selectActivityPlots(@Param("tenantId") String tenantId, @Param("cropId") Long cropId);
 
     @InterceptorIgnore(tenantLine = "true")
@@ -100,7 +111,7 @@ public interface VegInoutWorkbenchMapper {
         """)
     List<ActivitySaleWeight> selectActivitySales(@Param("tenantId") String tenantId, @Param("day") LocalDate day);
 
-    record ActivityPlot(Long detailId, Long plotId, String plotCode, BigDecimal expectYield, BigDecimal harvestWeight) {
+    record ActivityPlot(Long detailId, Long plotId, String plotCode, BigDecimal expectYield, BigDecimal harvestWeight, boolean harvestCompleted) {
     }
 
     record ActivitySource(Long cropId, Long plotId) {

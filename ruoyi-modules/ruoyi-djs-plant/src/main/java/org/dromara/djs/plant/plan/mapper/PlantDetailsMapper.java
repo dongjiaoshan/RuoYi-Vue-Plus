@@ -39,8 +39,36 @@ public interface PlantDetailsMapper extends BaseMapperPlus<PlantDetails, PlantDe
         """;
 
     String PICK_PLOT_FROM = PICK_PLOT_JOIN + PICK_PLOT_WHERE;
-    String ACTIVE_PICK_PLOT_WHERE = PICK_PLOT_WHERE + " AND d.harvest_status = 'picking' ";
+    String ACTIVE_PICK_PLOT_WHERE = PICK_PLOT_WHERE + " AND d.harvest_status = 'picking' AND d.activity_in_finished_at IS NULL ";
     String ACTIVE_PICK_PLOT_FROM = PICK_PLOT_JOIN + ACTIVE_PICK_PLOT_WHERE;
+    // 历史数据可能未回填退茬时间；已被后续种植占用的完成茬次不重新出现在入库待处理列表。
+    String CURRENT_FINISHED_ACTIVITY = """
+        (d.harvest_status = 'completed' AND NOT EXISTS (
+            SELECT 1 FROM t_plant_plant_details newer
+             WHERE newer.tenant_id = d.tenant_id AND newer.del_flag = '0' AND newer.plot_id = d.plot_id
+               AND newer.begin_actualdate > d.begin_actualdate
+        ))
+        """;
+    String PENDING_ACTIVITY_IN_WHERE = PICK_PLOT_WHERE
+        + " AND (d.harvest_status = 'picking' OR " + CURRENT_FINISHED_ACTIVITY + ")"
+        + " AND d.activity_in_finished_at IS NULL ";
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+        SELECT d.id, d.crop_id, d.harvest_status, d.activity_in_finished_at
+        """ + PICK_PLOT_FROM + " AND d.id = #{detailId} AND (d.harvest_status = 'picking' OR "
+        + CURRENT_FINISHED_ACTIVITY + ") FOR UPDATE OF d")
+    PlantDetails selectActivityIntakePlotForUpdate(@Param("tenantId") String tenantId, @Param("detailId") Long detailId);
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Update("""
+        UPDATE t_plant_plant_details
+           SET activity_in_finished_at = NOW(), update_time = NOW(), update_by = #{userId}
+         WHERE tenant_id = #{tenantId} AND id = #{detailId} AND del_flag = '0'
+           AND is_pick = 1 AND harvest_status = 'completed' AND rotated_at IS NULL
+           AND activity_in_finished_at IS NULL
+        """)
+    int finishActivityIntake(@Param("tenantId") String tenantId, @Param("detailId") Long detailId, @Param("userId") Long userId);
 
     @InterceptorIgnore(tenantLine = "true")
     @Select("""

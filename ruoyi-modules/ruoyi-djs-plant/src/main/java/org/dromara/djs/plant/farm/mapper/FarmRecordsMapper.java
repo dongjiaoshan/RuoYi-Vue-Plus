@@ -307,6 +307,8 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
            AND f.tenant_id = '1001'
            AND f.farm_date = #{farmDate}
            AND f.farm_type IN ('harvest_start', 'harvest_end')
+           AND (d.activity_switched_at IS NULL
+                OR (f.farm_type = 'harvest_end' AND f.create_time >= d.activity_switched_at))
         """)
     int countTodayPickActivityPlots(@Param("farmDate") java.time.LocalDate farmDate);
 

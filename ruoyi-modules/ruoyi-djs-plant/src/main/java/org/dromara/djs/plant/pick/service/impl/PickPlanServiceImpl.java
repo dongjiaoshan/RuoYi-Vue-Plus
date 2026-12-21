@@ -34,6 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -232,7 +233,8 @@ public class PickPlanServiceImpl implements IPickPlanService {
             new LambdaQueryWrapper<PlantDetails>()
                 .in(PlantDetails::getId, ids)
                 .eq(PlantDetails::getPlantId, bo.getPlantId())
-                .eq(PlantDetails::getCropId, bo.getCropId()));
+                .eq(PlantDetails::getCropId, bo.getCropId())
+                .last("FOR UPDATE"));
         if (owned.size() != ids.size()) {
             throw new ServiceException("调整行不全属于指定计划/作物，已拒绝（防越权）");
         }
@@ -251,6 +253,8 @@ public class PickPlanServiceImpl implements IPickPlanService {
             PlantDetails existing = ownedMap.get(row.getId());
             Integer effectiveIsPick = row.getIsPick() != null ? row.getIsPick()
                 : (existing != null ? existing.getIsPick() : null);
+            boolean switchedDuringPicking = row.getIsPick() != null
+                && validateActivityChange(existing, row.getIsPick());
             Long effectiveHarvestBy = row.getHarvestBy() != null ? row.getHarvestBy()
                 : (existing != null ? existing.getHarvestBy() : null);
             boolean isGuestPick = effectiveIsPick != null && effectiveIsPick == 1;
@@ -292,6 +296,8 @@ public class PickPlanServiceImpl implements IPickPlanService {
                     .set(newEarliest != null, "earliest_harvestdate", newEarliest)
                     .set(newLast     != null, "last_harvestdate",     newLast)
                     .set(row.getIsPick()    != null, "is_pick",     row.getIsPick())
+                    .set(switchedDuringPicking, "activity_switched_at", LocalDateTime.now())
+                    .set(switchedDuringPicking, "ordinary_yield_before_activity", existing.getActualYield() == null ? BigDecimal.ZERO : existing.getActualYield())
                     .set(row.getHarvestBy() != null, "harvest_by",  row.getHarvestBy())
                     .set("update_by", updateBy)
                     .set("update_time", now));
@@ -379,25 +385,32 @@ public class PickPlanServiceImpl implements IPickPlanService {
             throw new ServiceException("采摘明细不存在或已删除（id=" + bo.getId() + "）");
         }
 
-        // 设为 / 取消采摘活动守卫：采摘中 / 采摘完成的地块不得改采摘活动标记（游客采摘与否在开采后已成既成事实），
-        // 仅未进入采摘（待开始 pending / 延期 delayed 等）的地块可操作，与前端 canToggleActivity 同口径。
-        // 前端已按状态隐藏按钮，此为防「页面未刷新 / 绕过页面直接打 API」的后端兜底。
-        String hs = existing.getHarvestStatus();
-        if (HARVEST_STATUS_PICKING.equals(hs) || HARVEST_STATUS_COMPLETED.equals(hs)) {
-            String hsLabel = HARVEST_STATUS_PICKING.equals(hs) ? "采摘中" : "采摘完成";
-            String op = isPick == 1 ? "设为采摘活动" : "取消采摘活动";
-            throw new ServiceException("地块【" + plotLabel(existing) + "】已" + hsLabel + "，不能" + op);
-        }
-        // 取消采摘活动不强制先指派采摘班组：按上面采摘状态判定即可（待开始 / 延期可取消，采摘中 / 采摘完成已拦），
-        // 班组在实际采收时再指派。
+        boolean switchedDuringPicking = validateActivityChange(existing, isPick);
 
         return detailsMapper.update(null,
             Wrappers.<PlantDetails>update()
                 .eq("id", bo.getId())
                 .eq("del_flag", "0")
                 .set("is_pick", isPick)
+                .set(switchedDuringPicking, "activity_switched_at", LocalDateTime.now())
+                .set(switchedDuringPicking, "ordinary_yield_before_activity", existing.getActualYield() == null ? BigDecimal.ZERO : existing.getActualYield())
                 .set("update_by", currentUserIdSafe())
                 .set("update_time", new Date()));
+    }
+
+    /** 采摘中只允许普通地块单向转活动；重复提交不重写切换时间。 */
+    private boolean validateActivityChange(PlantDetails existing, Integer isPick) {
+        if (Objects.equals(existing.getIsPick(), isPick)) {
+            return false;
+        }
+        String hs = existing.getHarvestStatus();
+        boolean picking = HARVEST_STATUS_PICKING.equals(hs);
+        if (HARVEST_STATUS_COMPLETED.equals(hs) || (picking && isPick == 2)) {
+            String hsLabel = picking ? "采摘中" : "采摘完成";
+            String op = isPick == 1 ? "设为采摘活动" : "取消采摘活动";
+            throw new ServiceException("地块【" + plotLabel(existing) + "】已" + hsLabel + "，不能" + op);
+        }
+        return picking && isPick == 1;
     }
 
     // ============================================================

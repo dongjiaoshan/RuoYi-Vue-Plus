@@ -4,6 +4,7 @@ import lombok.Data;
 
 import java.io.Serial;
 import java.io.Serializable;
+import java.math.BigDecimal;
 
 /**
  * 分割车间产品类型 VO（分割录入按产品动态加载，对标燎毛 BurnProductTypeVo）。
@@ -51,5 +52,8 @@ public class CutProductTypeVo implements Serializable {
 
     private Long defaultLocationId;
     private String defaultLocationName;
+
+    /** 后台分割工作台：当日已确认门店需求尚未送至发货月台的原料重量（kg），缺计量规则时为 null。 */
+    private BigDecimal todayRemainingDemandWeight;
 
 }

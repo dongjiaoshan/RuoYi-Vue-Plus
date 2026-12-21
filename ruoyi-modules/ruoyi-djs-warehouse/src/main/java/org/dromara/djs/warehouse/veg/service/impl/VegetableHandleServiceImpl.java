@@ -1085,6 +1085,10 @@ public class VegetableHandleServiceImpl
         boolean toPlatform = handleTarget != null && handleTarget == HANDLE_TARGET_PLATFORM;
         boolean toFeed = handleTarget != null && handleTarget == HANDLE_TARGET_FEED;
 
+        // 和采摘录入使用相同锁顺序，防止转活动与旧来源处理并发改变状态。
+        cropInfoMapper.lockForPick(planting.getCropId());
+        List<PlantDetails> seasons = plantingRecordMapper.selectHarvestSeasonForUpdate(planting.getId(), CropInfoMapper.pickTenant());
+
         // Step 3：找汇总行（必须先有采摘）
         VegetableHandle handle = baseMapper.selectByPlantingRecordId(planting.getId());
         if (handle == null) {
@@ -1106,7 +1110,11 @@ public class VegetableHandleServiceImpl
         }
 
         // Step 3.0b 序号9-Req2：未「称重完成」(is_weighed=1) 不得标记「处理完成」（客户 2026-06-20）
-        if (processDone && (handle.getIsWeighed() == null || handle.getIsWeighed() != 1)) {
+        boolean convertedOrdinary = !Integer.valueOf(1).equals(handle.getIsWeighed())
+            && nullSafe(handle.getPickedWeight()).signum() > 0
+            && seasons.stream().anyMatch(detail -> Integer.valueOf(1).equals(detail.getIsPick())
+                && detail.getActivitySwitchedAt() != null);
+        if (processDone && !Integer.valueOf(1).equals(handle.getIsWeighed()) && !convertedOrdinary) {
             throw new ServiceException("请先完成地块称重，再标记处理完成");
         }
 
@@ -1183,6 +1191,9 @@ public class VegetableHandleServiceImpl
         delta.setStockInWeight(stockIn);
         delta.setLossWeight(loss);
         delta.setHandleStatus(STATUS_PROCESSING);
+        if (convertedOrdinary) {
+            delta.setIsWeighed(1);
+        }
         if (processDone) {
             delta.setIsFinish(1);
             delta.setHandleStatus(STATUS_DONE);
@@ -1201,6 +1212,11 @@ public class VegetableHandleServiceImpl
         }
 
         return handle.getId();
+    }
+
+    @Override
+    public Long finishPickActivityIn(Long plantDetailId) {
+        return plantActivityService.finishActivityIntake(plantDetailId);
     }
 
     @Override

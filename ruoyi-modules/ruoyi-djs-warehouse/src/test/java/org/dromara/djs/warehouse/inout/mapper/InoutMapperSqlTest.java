@@ -57,4 +57,14 @@ class InoutMapperSqlTest {
             "p.is_material_sold=1", "p.product_attr=1", "p.product_status=0", "p.is_delivery=1");
         assertThat(sql).doesNotContain("dm.demand_date=#{today}", "'COMPLETED'");
     }
+    @Test void cardDemandUsesOnlyTodaysOpenConfirmedRowsAndCountedProductMeasureRule() throws Exception {
+        String sql = String.join(" ", InoutWorkbenchMapper.class
+            .getMethod("selectTodayCutMaterialDemandWeights", java.time.LocalDate.class).getAnnotation(Select.class).value());
+        assertThat(sql).contains("dm.demand_date=#{today}",
+            "dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED')",
+            "dm.demand_quantity>COALESCE(dm.shipped_count,0)", "p.product_attr=1",
+            "WHEN p.material_num > 0 THEN 0 ELSE 1 END) > 0 THEN NULL",
+            "THEN 1 ELSE p.material_num END", "GROUP BY p.product_material");
+        assertThat(sql).doesNotContain("dm.demand_date>=#{today}", "p.is_material_sold=1");
+    }
 }

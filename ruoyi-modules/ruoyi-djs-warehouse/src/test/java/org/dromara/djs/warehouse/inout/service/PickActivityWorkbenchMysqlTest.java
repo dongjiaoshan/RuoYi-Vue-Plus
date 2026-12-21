@@ -18,6 +18,14 @@ import org.dromara.djs.plant.crop.domain.vo.CropProductVo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.crop.service.ICropProductService;
 import org.dromara.djs.plant.plan.mapper.PlantDetailsMapper;
+import org.dromara.djs.plant.pick.domain.bo.PickToggleActivityBo;
+import org.dromara.djs.plant.pick.mapper.PickPlanMapper;
+import org.dromara.djs.plant.pick.service.IPickPlanService;
+import org.dromara.djs.plant.pick.service.impl.PickPlanServiceImpl;
+import org.dromara.djs.plant.plot.mapper.PlotInfoMapper;
+import org.dromara.djs.plant.team.mapper.PlantWorkTeamMapper;
+import org.dromara.djs.warehouse.veg.domain.bo.ProcessSubmitBo;
+import org.dromara.djs.warehouse.veg.domain.vo.VegPlotDetailVo;
 import org.dromara.djs.plant.team.domain.vo.PlantWorkTeamVo;
 import org.dromara.djs.plant.team.service.IPlantWorkTeamService;
 import org.dromara.djs.plant.team.service.PlantTeamLinkService;
@@ -99,6 +107,8 @@ class PickActivityWorkbenchMysqlTest {
     private String schema;
     private MockedStatic<LoginHelper> login;
     private VegInoutWorkbenchService workbench;
+    private IVegetableHandleService warehouse;
+    private IPickPlanService pickPlan;
     private MockMvc mvc;
     private ICropProductService cropProducts;
     private ProductInfoMapper products;
@@ -161,12 +171,14 @@ class PickActivityWorkbenchMysqlTest {
         team.setId(31L);
         when(teamService.queryList(any())).thenReturn(List.of(team));
 
-        var warehouse = proxy(IVegetableHandleService.class, new VegetableHandleServiceImpl(
+        warehouse = proxy(IVegetableHandleService.class, new VegetableHandleServiceImpl(
             session.getMapper(VegetableHandleMapper.class), session.getMapper(HandleRecordMapper.class),
             session.getMapper(HandleRecordTeamMapper.class), session.getMapper(PlantingRecordMapper.class),
             session.getMapper(StockFlowMapper.class), locations, codes, images, cropMapper, mock(FeedLogMapper.class),
             detailsMapper, session.getMapper(LocationStockMapper.class), products, mock(ILossFlowService.class),
             plant, cropProducts, teamService), tx);
+        pickPlan = proxy(IPickPlanService.class, new PickPlanServiceImpl(mock(PickPlanMapper.class), detailsMapper,
+            cropMapper, mock(PlotInfoMapper.class), mock(PlantWorkTeamMapper.class), teams, images), tx);
         workbench = new VegInoutWorkbenchService(warehouse, mock(IVegOutService.class), teamService, locations,
             session.getMapper(VegInoutWorkbenchMapper.class), mock(DictService.class), cropProducts, images);
         mvc = MockMvcBuilders.standaloneSetup(new VegInoutWorkbenchController(workbench, mock(VegOutFinishService.class))).build();
@@ -230,10 +242,10 @@ class PickActivityWorkbenchMysqlTest {
 
     @Test
     void activityPlotsNeedNoWarehouseSourceAndIntakeWritesOneFullWeightBasket() throws Exception {
-        assertThat(workbench.plots(10L)).extracting(VegInPlotVo::plantDetailId).containsExactly(null, 91L, 92L);
+        assertThat(workbench.plots(10L)).extracting(VegInPlotVo::plantDetailId).containsExactly(null, 91L, 92L, 93L);
         assertThat(workbench.crops()).singleElement().satisfies(crop -> {
-            assertThat(crop.getPendingPlotCount()).isEqualTo(3);
-            assertThat(crop.getExpectedYield()).isEqualByComparingTo("300.000");
+            assertThat(crop.getPendingPlotCount()).isEqualTo(4);
+            assertThat(crop.getExpectedYield()).isEqualByComparingTo("400.000");
         });
 
         db.update("INSERT INTO t_plant_crop_info (id, crop_code, crop_name, predicted_per) VALUES (20, 'C20', '黄瓜', 100)");
@@ -316,6 +328,74 @@ class PickActivityWorkbenchMysqlTest {
         assertThatThrownBy(() -> workbench.submitIn(submit)).hasMessageContaining("活动地块");
         assertThatThrownBy(() -> workbench.finishIn(finish)).hasMessageContaining("活动地块");
         assertThat(rowCount("t_warehouse_handle_record")).isEqualTo(2);
+    }
+
+    @Test
+    void completedActivityIsClosedSeparatelyAndNeverReopensHistoricalSeason() throws Exception {
+        var finish = new VegInFinishBo();
+        finish.setPlantDetailId(91L);
+        assertThatThrownBy(() -> workbench.finishIn(finish)).hasMessage("请先完成地块采收操作");
+        finish.setPlantDetailId(96L);
+        assertThatThrownBy(() -> workbench.finishIn(finish)).hasMessageContaining("已不可录入");
+        finish.setPlantDetailId(94L);
+        assertThatThrownBy(() -> workbench.finishIn(finish)).hasMessageContaining("已不可录入");
+        assertThat(workbench.plots(10L)).filteredOn(p -> Long.valueOf(93L).equals(p.plantDetailId()))
+            .singleElement().satisfies(p -> assertThat(p.harvestCompleted()).isTrue());
+
+        finish.setPlantDetailId(93L);
+        mvc.perform(post("/djs/warehouse/inout/veg/in/finish").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"plantDetailId\":\"93\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
+        assertThat(workbench.finishIn(finish)).isEqualTo(93L);
+        assertThat(db.queryForObject("SELECT activity_in_finished_at IS NOT NULL FROM t_plant_plant_details WHERE id=93", Boolean.class)).isTrue();
+        assertThat(db.queryForObject("SELECT harvest_status FROM t_plant_plant_details WHERE id=93", String.class)).isEqualTo("completed");
+        assertThat(workbench.plots(10L)).noneMatch(p -> Long.valueOf(93L).equals(p.plantDetailId()));
+        assertThatThrownBy(() -> workbench.submitActivityIn(activityIn(93L))).hasMessageContaining("已不可录入");
+        assertNoWrites();
+    }
+
+    @Test
+    void pickingOrdinaryPlotCanSwitchWithoutReclassifyingOldIntakeOrItsStock() {
+        db.update("UPDATE t_plant_plant_details SET harvest_status='picking', end_harvestdate=NULL WHERE id=95");
+        // 此测试同一地块上一茬活动已退茬，避免两个采摘中明细属于同一地块。
+        db.update("UPDATE t_plant_plant_details SET rotated_at=NOW() WHERE id=92");
+        var submit = new VegInSubmitBo();
+        submit.setPlantingRecordId(501L);
+        submit.setWeight(new BigDecimal("4.125"));
+        submit.setTeamIds(List.of(31L));
+        submit.setPerfPercent(80);
+        workbench.submitIn(submit);
+        var change = new PickToggleActivityBo();
+        change.setId(95L);
+        change.setIsPick(1);
+        assertThat(pickPlan.toggleActivity(change)).isEqualTo(1);
+        assertThat(db.queryForMap("SELECT harvest_status, is_pick, actual_yield, ordinary_yield_before_activity FROM t_plant_plant_details WHERE id=95"))
+            .containsEntry("harvest_status", "picking").containsEntry("is_pick", 1)
+            .containsEntry("actual_yield", new BigDecimal("4.125"))
+            .containsEntry("ordinary_yield_before_activity", new BigDecimal("4.125"));
+        change.setIsPick(2);
+        assertThatThrownBy(() -> pickPlan.toggleActivity(change)).hasMessageContaining("不能取消采摘活动");
+        assertThatThrownBy(() -> workbench.submitIn(submit)).hasMessageContaining("活动地块");
+        assertThat(workbench.plots(10L)).noneMatch(p -> Long.valueOf(501L).equals(p.plantingRecordId()));
+        assertThat(workbench.plots(10L)).anyMatch(p -> Long.valueOf(95L).equals(p.plantDetailId()));
+        assertThat(warehouse.listPlotsByCrop(10L)).filteredOn(p -> Long.valueOf(501L).equals(p.getPlantingRecordId()))
+            .singleElement().satisfies(p -> {
+                assertThat(p.getHarvestWeight()).isEqualByComparingTo("4.125");
+                assertThat(p.getWeighStatus()).isEqualTo("done");
+            });
+        workbench.submitActivityIn(activityIn(95L));
+        assertThat(db.queryForObject("SELECT actual_yield FROM t_plant_plant_details WHERE id=95", BigDecimal.class)).isEqualByComparingTo("7.126");
+        assertThat(db.queryForObject("SELECT ordinary_yield_before_activity FROM t_plant_plant_details WHERE id=95", BigDecimal.class)).isEqualByComparingTo("4.125");
+        assertThat(db.queryForObject("SELECT SUM(product_stock) FROM t_warehouse_location_stock WHERE source_biz_id=501", BigDecimal.class)).isEqualByComparingTo("4.125");
+        assertThat(db.queryForObject("SELECT SUM(product_stock) FROM t_warehouse_location_stock WHERE source_biz_id IS NULL", BigDecimal.class)).isEqualByComparingTo("6.002");
+        var process = new ProcessSubmitBo();
+        process.setPlantingRecordId(501L);
+        process.setProcessWeight(BigDecimal.ZERO);
+        process.setProcessFinish(1);
+        process.setProcessUserId(88L);
+        warehouse.submitProcess(process);
+        assertThat(db.queryForObject("SELECT is_finish FROM t_warehouse_vegetable_handle WHERE planting_record_id=501", Integer.class)).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT SUM(product_stock) FROM t_warehouse_location_stock WHERE source_biz_id IS NULL", BigDecimal.class)).isEqualByComparingTo("6.002");
     }
 
     private static VegInActivitySubmitBo activityIn(Long detailId) {
@@ -401,7 +481,9 @@ class PickActivityWorkbenchMysqlTest {
         createTable(Files.readString(MIGRATIONS.resolve("V202608290100__V6-R16-R20-crop-product-config.sql")), "t_plant_crop_product");
         createTable(Files.readString(MIGRATIONS.resolve("V202610031100__PLT-V7-R118-pick-activity-allocation.sql")), "t_plant_activity_allocation");
         db.execute("ALTER TABLE t_plant_plant_activity ADD perf_percent INT NULL");
-        db.execute("ALTER TABLE t_plant_plant_details ADD rotated_at DATETIME NULL");
+        db.execute("ALTER TABLE t_plant_plant_details ADD rotated_at DATETIME NULL, ADD pick_settle_round INT DEFAULT 0, "
+            + "ADD transplant_adjusted TINYINT DEFAULT 0, ADD change_type VARCHAR(30)");
+        db.execute(Files.readString(MIGRATIONS.resolve("V202610031540__PLT-V7-R137-R140-activity-intake.sql")));
         db.execute("ALTER TABLE t_warehouse_stock_flow ADD third_phase TINYINT DEFAULT 0, ADD crop_id BIGINT, "
             + "ADD harvest_batch_id BIGINT, ADD gross_weight DECIMAL(12,3), ADD tare_weight DECIMAL(12,3)");
         db.execute("ALTER TABLE t_warehouse_location_stock ADD source_biz_id BIGINT, ADD third_phase TINYINT DEFAULT 0");
