@@ -104,6 +104,9 @@ public class VegPlotDetailVo implements Serializable {
      */
     private String processStatus;
 
+    /** 匹配的种植茬次是否已经完成采摘，独立于仓库称重状态。 */
+    private Boolean harvestCompleted;
+
     /**
      * 关联汇总 ID（= vegetable_handle.id，如已部分录入则非空；未录采摘时为 null，mp 据此置灰「果蔬处理录入」）。
      */

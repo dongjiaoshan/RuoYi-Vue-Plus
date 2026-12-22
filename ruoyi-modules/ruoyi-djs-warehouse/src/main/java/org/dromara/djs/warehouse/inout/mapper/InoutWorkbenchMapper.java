@@ -14,26 +14,32 @@ public interface InoutWorkbenchMapper {
     /**
      * 原料卡门店需求为今日可履约需求尚未送至发货月台的 KG 数。
      * shipped_count 在打包送月台时已经扣减需求（不是到店量）。计件需求按每份原料用量折算。
-     * 没有剩余需求的原料不返回；有剩余需求但缺少计量规则的原料返回 null，避免误报已满足。
+     * 当日有需求但已满足的原料返回 0；没有当日需求的原料不返回。
+     * 仍有需求但缺少计量规则的原料返回 null。
      */
     @Select("""
-        SELECT p.product_material AS material_product_id,
-               CASE WHEN SUM(CASE WHEN LOWER(TRIM(COALESCE(NULLIF(dm.product_unit,''),p.product_unit))) IN ('kg','公斤') THEN 0
-                                  WHEN p.material_num > 0 THEN 0 ELSE 1 END) > 0 THEN NULL
-                    ELSE SUM((dm.demand_quantity - COALESCE(dm.shipped_count,0)) *
-                             CASE WHEN LOWER(TRIM(COALESCE(NULLIF(dm.product_unit,''),p.product_unit))) IN ('kg','公斤')
-                                  THEN 1 ELSE p.material_num END)
+        WITH today_demands AS (
+            SELECT p.tenant_id, p.product_material AS material_product_id,
+                   CASE WHEN dm.demand_status = 'COMPLETED' THEN 0
+                        ELSE GREATEST(dm.demand_quantity - COALESCE(dm.shipped_count,0), 0) END AS remaining,
+                   CASE WHEN LOWER(TRIM(COALESCE(NULLIF(dm.product_unit,''),p.product_unit))) IN ('kg','公斤') THEN 1
+                        WHEN p.material_num > 0 THEN p.material_num ELSE NULL END AS unit_weight
+            FROM t_warehouse_demand_manage dm
+            JOIN t_warehouse_product_info p ON p.id=dm.product_id AND p.tenant_id=dm.tenant_id
+            JOIN t_md_store s ON s.id=dm.store_id AND s.tenant_id=dm.tenant_id AND s.del_flag='0'
+            WHERE dm.tenant_id='1001' AND dm.del_flag='0'
+              AND dm.demand_date=#{today}
+              AND dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED','COMPLETED')
+              AND dm.demand_quantity > 0
+              AND p.del_flag='0' AND p.belong_type='pork' AND p.product_attr=1
+              AND p.product_material IS NOT NULL
+        )
+        SELECT material_product_id,
+               CASE WHEN SUM(CASE WHEN remaining > 0 AND unit_weight IS NULL THEN 1 ELSE 0 END) > 0 THEN NULL
+                    ELSE SUM(CASE WHEN remaining > 0 THEN remaining * unit_weight ELSE 0 END)
                END AS remaining_weight
-        FROM t_warehouse_demand_manage dm
-        JOIN t_warehouse_product_info p ON p.id=dm.product_id AND p.tenant_id=dm.tenant_id
-        JOIN t_md_store s ON s.id=dm.store_id AND s.tenant_id=dm.tenant_id AND s.del_flag='0'
-        WHERE dm.tenant_id='1001' AND dm.del_flag='0'
-          AND dm.demand_date=#{today}
-          AND dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED')
-          AND dm.demand_quantity>COALESCE(dm.shipped_count,0)
-          AND p.del_flag='0' AND p.belong_type='pork' AND p.product_attr=1
-          AND p.product_material IS NOT NULL
-        GROUP BY p.product_material
+        FROM today_demands
+        GROUP BY material_product_id
         """)
     List<CutMaterialDemandWeightVo> selectTodayCutMaterialDemandWeights(@Param("today") LocalDate today);
 

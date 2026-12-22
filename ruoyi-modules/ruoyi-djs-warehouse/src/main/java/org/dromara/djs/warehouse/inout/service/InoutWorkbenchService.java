@@ -80,8 +80,10 @@ public class InoutWorkbenchService {
         Map<Long, BigDecimal> demandWeights = new HashMap<>();
         workbenchMapper.selectTodayCutMaterialDemandWeights(LocalDate.now(ZoneId.of("Asia/Shanghai")))
             .forEach(demand -> demandWeights.put(demand.materialProductId(), demand.remainingWeight()));
-        products.forEach(product -> product.setTodayRemainingDemandWeight(
-            demandWeights.getOrDefault(product.getProductId(), BigDecimal.ZERO)));
+        products.forEach(product -> {
+            product.setHasTodayDemand(demandWeights.containsKey(product.getProductId()));
+            product.setTodayRemainingDemandWeight(demandWeights.getOrDefault(product.getProductId(), BigDecimal.ZERO));
+        });
         return products;
     }
     public List<CutStoreDemandVo> cutStoreDemands(Long materialProductId) {

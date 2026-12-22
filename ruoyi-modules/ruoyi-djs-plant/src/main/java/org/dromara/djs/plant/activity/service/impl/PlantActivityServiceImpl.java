@@ -97,6 +97,11 @@ public class PlantActivityServiceImpl extends DjsBaseServiceImpl<PlantActivityMa
         if (!sale && !plotIds.contains(bo.getPlotId())) {
             throw new ServiceException("请选择该作物采摘中的活动地块作为入库来源");
         }
+        // 后台果蔬入库已指定种植明细：本笔实收按实际入库地块记账（V7-R143）。
+        // 其余录入口仍按当前采摘活动地块分摊。
+        if (!sale && bo.getPlantDetailId() != null) {
+            plots = plots.stream().filter(plot -> bo.getPlantDetailId().equals(plot.detailId())).toList();
+        }
 
         List<Long> teamIds = bo.isUseBatchHarvestTeams() ? batchHarvestTeams(tenant, bo) : bo.getTeamIds();
         BigDecimal weight = bo.getPickWeight();

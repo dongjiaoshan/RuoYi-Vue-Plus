@@ -56,4 +56,7 @@ public class CutProductTypeVo implements Serializable {
     /** 后台分割工作台：当日已确认门店需求尚未送至发货月台的原料重量（kg），缺计量规则时为 null。 */
     private BigDecimal todayRemainingDemandWeight;
 
+    /** 后台分割工作台：该原料当日是否存在有效门店需求（含已满足）。 */
+    private Boolean hasTodayDemand;
+
 }

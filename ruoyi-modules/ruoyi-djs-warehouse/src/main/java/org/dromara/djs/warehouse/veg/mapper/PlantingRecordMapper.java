@@ -174,6 +174,8 @@ public interface PlantingRecordMapper extends BaseMapperPlus<PlantingRecord, Pla
         + "            THEN 1 ELSE 0 END AS hasRelatedProduct,"
         + "       CASE WHEN h.is_weighed=1 OR " + CONVERTED_ORDINARY_SOURCE + " THEN 'done' ELSE 'pending' END AS weighStatus,"
         + "       CASE WHEN h.is_finish=1 THEN 'done' ELSE 'pending' END AS processStatus,"
+        + "       (SELECT CASE WHEN COUNT(*) = 1 AND MAX(d.harvest_status) = 'completed' THEN 1 ELSE 0 END"
+        + "          FROM t_plant_plant_details d WHERE " + SAME_HARVEST_SEASON + ") AS harvestCompleted,"
         + "       h.id AS handleId"
         + "  FROM t_warehouse_planting_record p"
         + "  LEFT JOIN t_warehouse_vegetable_handle h ON h.planting_record_id=p.id AND h.del_flag='0'"

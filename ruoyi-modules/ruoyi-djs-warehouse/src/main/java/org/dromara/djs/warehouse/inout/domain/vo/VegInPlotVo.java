@@ -14,7 +14,7 @@ public record VegInPlotVo(String kind, Long plantingRecordId, Long plantDetailId
     public static VegInPlotVo ordinary(VegPlotDetailVo plot) {
         return new VegInPlotVo("ordinary", plot.getPlantingRecordId(), null, plot.getPlotId(), plot.getPlotCode(),
             plot.getExpectYield(), plot.getHarvestWeight(), plot.getRemainWeight(), plot.getProducts(),
-            plot.getWeighStatus(), plot.getProcessStatus(), plot.getHandleId(), null);
+            plot.getWeighStatus(), plot.getProcessStatus(), plot.getHandleId(), plot.getHarvestCompleted());
     }
 
     public static VegInPlotVo activity(Long detailId, Long plotId, String plotCode, BigDecimal expectYield,

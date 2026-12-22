@@ -243,6 +243,7 @@ class PickActivityWorkbenchMysqlTest {
     @Test
     void activityPlotsNeedNoWarehouseSourceAndIntakeWritesOneFullWeightBasket() throws Exception {
         assertThat(workbench.plots(10L)).extracting(VegInPlotVo::plantDetailId).containsExactly(null, 91L, 92L, 93L);
+        assertThat(workbench.plots(10L)).extracting(VegInPlotVo::harvestCompleted).containsExactly(true, false, false, true);
         assertThat(workbench.crops()).singleElement().satisfies(crop -> {
             assertThat(crop.getPendingPlotCount()).isEqualTo(4);
             assertThat(crop.getExpectedYield()).isEqualByComparingTo("400.000");
@@ -267,7 +268,9 @@ class PickActivityWorkbenchMysqlTest {
         Long id = db.queryForObject("SELECT id FROM t_plant_plant_activity", Long.class);
         assertThat(rowCount("t_plant_plant_activity")).isEqualTo(1);
         assertThat(db.queryForObject("SELECT plot_id FROM t_plant_plant_activity WHERE id = ?", Long.class, id)).isEqualTo(8L);
-        assertThat(allocations()).containsExactly(new BigDecimal("3.001"), new BigDecimal("3.001"));
+        assertThat(allocations()).containsExactly(WEIGHT);
+        assertThat(db.queryForObject("SELECT plant_detail_id FROM t_plant_activity_allocation WHERE activity_id = ?", Long.class, id)).isEqualTo(92L);
+        assertThat(yields()).containsExactly(new BigDecimal("0.000"), WEIGHT, new BigDecimal("11.000"));
         assertThat(db.queryForList("SELECT warehouse_id, flow_type, plot_id, change_quantity, gross_weight, tare_weight "
             + "FROM t_warehouse_stock_flow")).singleElement().satisfies(flow ->
             assertThat(flow).containsEntry("warehouse_id", 6L).containsEntry("flow_type", "veg_stock_in")
@@ -384,7 +387,7 @@ class PickActivityWorkbenchMysqlTest {
                 assertThat(p.getWeighStatus()).isEqualTo("done");
             });
         workbench.submitActivityIn(activityIn(95L));
-        assertThat(db.queryForObject("SELECT actual_yield FROM t_plant_plant_details WHERE id=95", BigDecimal.class)).isEqualByComparingTo("7.126");
+        assertThat(db.queryForObject("SELECT actual_yield FROM t_plant_plant_details WHERE id=95", BigDecimal.class)).isEqualByComparingTo("10.127");
         assertThat(db.queryForObject("SELECT ordinary_yield_before_activity FROM t_plant_plant_details WHERE id=95", BigDecimal.class)).isEqualByComparingTo("4.125");
         assertThat(db.queryForObject("SELECT SUM(product_stock) FROM t_warehouse_location_stock WHERE source_biz_id=501", BigDecimal.class)).isEqualByComparingTo("4.125");
         assertThat(db.queryForObject("SELECT SUM(product_stock) FROM t_warehouse_location_stock WHERE source_biz_id IS NULL", BigDecimal.class)).isEqualByComparingTo("6.002");

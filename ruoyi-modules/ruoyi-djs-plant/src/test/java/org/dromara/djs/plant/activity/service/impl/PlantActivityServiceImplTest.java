@@ -103,6 +103,23 @@ class PlantActivityServiceImplTest {
     }
 
     @Test
+    void workbenchFreshAllocatesOnlyToSelectedDetail() {
+        preparePlots();
+        when(detailsMapper.addActivityYield(TENANT, 92L, new BigDecimal("6.002"), 88L)).thenReturn(1);
+        PickActivityRecordBo bo = activity("veg_fresh", "6.002");
+        bo.setPlotId(8L);
+        bo.setPlantDetailId(92L);
+
+        service.recordPickActivity(bo);
+
+        verify(detailsMapper, times(1)).addActivityYield(eq(TENANT), any(), any(), eq(88L));
+        var snapshot = ArgumentCaptor.forClass(PlantActivityAllocation.class);
+        verify(allocationMapper).insert(snapshot.capture());
+        assertThat(snapshot.getValue().getPlantDetailId()).isEqualTo(92L);
+        assertThat(snapshot.getValue().getAllocatedWeight()).isEqualByComparingTo("6.002");
+    }
+
+    @Test
     void noActivePlotRejectsBeforeWrites() {
         assertThatThrownBy(() -> service.recordPickActivity(activity("sale", "10.001")))
             .isInstanceOf(ServiceException.class).hasMessage("该作物没有采摘中的活动地块");
