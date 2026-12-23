@@ -123,6 +123,7 @@ public class PlantIndicatorExportProvider implements IndicatorExportProvider {
     public List<String> dataNotes(IndicatorExportQuery query) {
         return List.of(
             "空闲、在田、待退茬、超期、可采摘等地块状态按每天 23:50 收工记录，从系统开始记录那天起才有数，之前为空；月、年取期末那天。",
+            "未处理完成地块数同样按每天收工状态统计，在该指标开始采集前的历史日期为空。",
             "部分种植明细的预计产量填的是 100、300 等占位值，产量达成率和计划量会因此偏离实际。",
             "人均采摘绩效按班组成员数计算，系统没有出勤记录。");
     }

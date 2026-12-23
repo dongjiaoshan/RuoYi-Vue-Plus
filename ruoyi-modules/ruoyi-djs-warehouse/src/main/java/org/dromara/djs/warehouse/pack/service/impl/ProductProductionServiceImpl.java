@@ -497,10 +497,11 @@ public class ProductProductionServiceImpl
                 || bo.getStoreId() == null || !"platform".equals(bo.getDeliverDest())) {
                 throw new ServiceException("所选生产产品不支持该原材料外售，请刷新后重选");
             }
+            LocalDate today = LocalDate.now(PACK_TODAY_ZONE);
             todayDemands = demandManageMapper.selectUncompletedDemands(product.getId(), bo.getStoreId()).stream()
-                .filter(d -> d.getDemandDate() != null && !d.getDemandDate().isBefore(LocalDate.now(PACK_TODAY_ZONE)) && rowRemain(d).signum() > 0).toList();
+                .filter(d -> today.equals(d.getDemandDate()) && rowRemain(d).signum() > 0).toList();
             if (todayDemands.isEmpty()) {
-                throw new ServiceException("所选门店没有该产品今日及以后的未满足需求，请刷新后重选");
+                throw new ServiceException("所选门店没有该产品今日的未满足需求，请刷新后重选");
             }
         }
         // 实称对打包计量规则的校验（下限硬拒 / 超 3% 可确认继续）：肉品无条件套用；
@@ -509,7 +510,7 @@ public class ProductProductionServiceImpl
         if (cutStore && isKgUnit(product.getProductUnit())) {
             BigDecimal remainingWeight = todayDemands.stream().map(ProductProductionServiceImpl::rowRemain)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-            validateMeasuredWeight(remainingWeight, bo.getProductWeight(), bo.getAllowOverMeasure(), "门店今日及以后剩余需求");
+            validateMeasuredWeight(remainingWeight, bo.getProductWeight(), bo.getAllowOverMeasure(), "门店今日剩余需求");
         } else if (BELONG_TYPE_PORK.equals(product.getBelongType())
             || isOtherPackKgMeasureMode(product, src, bo)) {
             validatePackMeasureRule(product, bo.getProductWeight(), bo.getAllowOverMeasure());
@@ -2289,20 +2290,19 @@ public class ProductProductionServiceImpl
         if (candidates.isEmpty()) {
             return List.of();
         }
-        // 普通打包仍只规划最早需求日；门店分割传入已校验的今日及以后窗口，须逐行扣完同一窗口。
+        // 普通打包规划最早需求日；门店分割只传入已校验的当日需求。
         // candidates 已按 demand_date ASC, id ASC 排序。
-        boolean spanDates = suppliedRows != null;
         // demand_date 理论非空（DDL NOT NULL），防御性取到 null 时退化为「只认首行」。
         LocalDate targetDate = candidates.get(0).getDemandDate();
         List<DemandManage> eligibleRows = new java.util.ArrayList<>();
         for (DemandManage d : candidates) {
-            if (!spanDates && targetDate != null && !targetDate.equals(d.getDemandDate())) {
+            if (targetDate != null && !targetDate.equals(d.getDemandDate())) {
                 break;
             }
             if (rowRemain(d).signum() > 0) {
                 eligibleRows.add(d);
             }
-            if (!spanDates && targetDate == null) {
+            if (targetDate == null) {
                 break;
             }
         }

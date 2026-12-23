@@ -156,6 +156,17 @@
    "caliber": "当日有效采摘完成事件的地块去重数（剔除撤销、仅计划、重新开启；育苗源地块因移栽产生的收口记录不计，D-0218）"
   },
   {
+   "name": "未处理完成地块数",
+   "unit": "块",
+   "row": null,
+   "granularity": "DAY",
+   "field": "pendingHarvestProcessingPlotCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "每日收工时已采摘完成、果蔬入库尚未收口的有效地块去重数（普通地块按当茬处理完成状态，活动地块按活动入库完成时间，排除育苗和退茬；自该指标开始采集后有值）"
+  },
+  {
    "name": "采摘地块数",
    "unit": "块",
    "row": 17,

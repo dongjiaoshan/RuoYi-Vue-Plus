@@ -17,15 +17,30 @@ import java.util.List;
 public interface PlantPlotSnapshotMapper {
 
     @Insert("""
-        INSERT INTO t_plant_plot_snapshot_day (id, tenant_id, snap_date, create_time, update_time)
-        VALUES (#{id}, #{tenantId}, #{date}, NOW(), NOW())
-        ON DUPLICATE KEY UPDATE update_time = NOW()
+        INSERT INTO t_plant_plot_snapshot_day (id, tenant_id, snap_date, harvest_processing_captured, create_time, update_time)
+        VALUES (#{id}, #{tenantId}, #{date}, 1, NOW(), NOW())
+        ON DUPLICATE KEY UPDATE harvest_processing_captured = 1, update_time = NOW()
         """)
     void lockDay(@Param("id") long id, @Param("tenantId") String tenantId, @Param("date") LocalDate date);
 
     @Select("""
         SELECT p.id, p.zone_id, p.plot_area, p.plot_status,
-               d.crop_id, d.harvest_status, d.last_harvestdate
+               d.crop_id, d.harvest_status, d.last_harvestdate,
+               CASE WHEN d.harvest_status = 'completed' AND COALESCE(p.plot_type, '') <> 'nursery'
+                    THEN CASE WHEN d.is_pick = 1 THEN d.activity_in_finished_at IS NULL
+                         ELSE COALESCE((
+                             SELECT MAX(CASE WHEN h.is_weighed = 1 THEN 0 ELSE 1 END)
+                               FROM t_warehouse_planting_record pr
+                               LEFT JOIN t_warehouse_vegetable_handle h
+                                 ON h.planting_record_id = pr.id AND h.tenant_id = pr.tenant_id AND h.del_flag = '0'
+                              WHERE pr.tenant_id = d.tenant_id AND pr.del_flag = '0'
+                                AND pr.plot_id = d.plot_id AND pr.crop_id = d.crop_id
+                                AND ((pr.plant_date IS NOT NULL AND d.begin_actualdate = pr.plant_date)
+                                  OR (pr.plant_date IS NULL AND (
+                                      pr.harvest_date IN (d.begin_harvestdate, d.end_harvestdate)
+                                      OR (d.begin_actualdate IS NULL AND d.begin_harvestdate IS NULL AND d.end_harvestdate IS NULL))))
+                         ), 1) END
+                    ELSE 0 END AS pending_harvest_processing
           FROM t_plant_plot_info p
           JOIN t_plant_plot_zone z ON z.id = p.zone_id AND z.tenant_id = p.tenant_id
                AND z.del_flag = '0' AND z.zone_status = 1
@@ -44,12 +59,12 @@ public interface PlantPlotSnapshotMapper {
         INSERT INTO t_plant_plot_status_daily (
             id, tenant_id, snap_date, plot_id, zone_id, zone_enabled, plot_valid, plot_area,
             is_idle, is_in_field, is_pending_rotation, is_overdue, in_field_crop_ids,
-            is_picking, picking_crop_ids, create_time, update_time
+            is_picking, picking_crop_ids, is_pending_harvest_processing, create_time, update_time
         ) VALUES
         <foreach collection="plots" item="p" separator=",">
             (#{p.id}, #{tenantId}, #{date}, #{p.plotId}, #{p.zoneId}, 1, 1, #{p.area},
              #{p.idle}, #{p.inField}, #{p.pendingRotation}, #{p.overdue}, #{p.cropIds},
-             #{p.picking}, #{p.pickingCropIds}, NOW(), NOW())
+             #{p.picking}, #{p.pickingCropIds}, #{p.pendingHarvestProcessing}, NOW(), NOW())
         </foreach>
         </script>
         """)
@@ -68,7 +83,10 @@ public interface PlantPlotSnapshotMapper {
                COUNT(DISTINCT c.crop_id) AS in_field_crop_count,
                COUNT(CASE WHEN p.is_in_field = 1 AND COALESCE(c.position_no, 1) = 1 THEN 1 END) AS in_field_plot_count,
                COUNT(CASE WHEN p.is_overdue = 1 AND COALESCE(c.position_no, 1) = 1 THEN 1 END) AS overdue_harvest_plot_count,
-               COUNT(CASE WHEN p.is_pending_rotation = 1 AND COALESCE(c.position_no, 1) = 1 THEN 1 END) AS pending_rotation_plot_count
+               COUNT(CASE WHEN p.is_pending_rotation = 1 AND COALESCE(c.position_no, 1) = 1 THEN 1 END) AS pending_rotation_plot_count,
+               CASE WHEN d.harvest_processing_captured = 1 THEN
+                   COUNT(CASE WHEN p.is_pending_harvest_processing = 1 AND COALESCE(c.position_no, 1) = 1 THEN 1 END)
+               ELSE NULL END AS pending_harvest_processing_plot_count
           FROM t_plant_plot_snapshot_day d
           LEFT JOIN t_plant_plot_status_daily p ON p.tenant_id = d.tenant_id AND p.snap_date = d.snap_date
                AND p.del_flag = '0' AND p.del_unique = 0 AND p.zone_enabled = 1 AND p.plot_valid = 1
@@ -76,7 +94,7 @@ public interface PlantPlotSnapshotMapper {
                COLUMNS (position_no FOR ORDINALITY, crop_id BIGINT PATH '$')) c ON TRUE
          WHERE d.tenant_id = #{tenantId} AND d.del_flag = '0' AND d.del_unique = 0
            AND d.snap_date BETWEEN #{from} AND #{to}
-         GROUP BY d.snap_date
+         GROUP BY d.snap_date, d.harvest_processing_captured
         """)
     List<Totals> selectTotals(@Param("tenantId") String tenantId, @Param("from") LocalDate from,
                               @Param("to") LocalDate to);
@@ -104,12 +122,12 @@ public interface PlantPlotSnapshotMapper {
                                             @Param("to") LocalDate to);
 
     record CurrentPlotRow(long plotId, long zoneId, BigDecimal area, int plotStatus,
-                          Long cropId, String harvestStatus, LocalDate lastHarvestDate) {
+                          Long cropId, String harvestStatus, LocalDate lastHarvestDate, boolean pendingHarvestProcessing) {
     }
 
     record CapturedPlot(long id, long plotId, long zoneId, BigDecimal area, boolean idle, boolean inField,
                         boolean pendingRotation, boolean overdue, String cropIds,
-                        boolean picking, String pickingCropIds) {
+                        boolean picking, String pickingCropIds, boolean pendingHarvestProcessing) {
     }
 
     record PickingTotals(LocalDate snapDate, BigDecimal pickingArea, int pickingPlotCount, int pickingCropCount) {
@@ -117,6 +135,6 @@ public interface PlantPlotSnapshotMapper {
 
     record Totals(LocalDate snapDate, int totalPlotCount, int idlePlotCount, BigDecimal idleArea,
                   BigDecimal inFieldArea, int inFieldCropCount, int inFieldPlotCount,
-                  int overdueHarvestPlotCount, int pendingRotationPlotCount) {
+                  int overdueHarvestPlotCount, int pendingRotationPlotCount, Integer pendingHarvestProcessingPlotCount) {
     }
 }

@@ -53,19 +53,19 @@ class InoutMapperSqlTest {
     }
     @Test void cutDemandCteExposesTenantAndUsesOnlyTodayEligibleProduction() throws Exception {
         String sql=String.join(" ",InoutWorkbenchMapper.class.getMethod("selectCutStoreDemands",Long.class,java.time.LocalDate.class).getAnnotation(Select.class).value());
-        assertThat(sql).contains("SELECT p.tenant_id,", "dm.demand_date>=#{today}", "p.product_material=#{materialProductId}",
+        assertThat(sql).contains("SELECT p.tenant_id,", "dm.demand_date=#{today}", "p.product_material=#{materialProductId}",
             "p.is_material_sold=1", "p.product_attr=1", "p.product_status=0", "p.is_delivery=1");
-        assertThat(sql).doesNotContain("dm.demand_date=#{today}", "'COMPLETED'");
+        assertThat(sql).doesNotContain("dm.demand_date>=#{today}", "'COMPLETED'");
     }
     @Test void cardDemandDistinguishesTodaysSatisfiedAndMissingDemand() throws Exception {
         String sql = String.join(" ", InoutWorkbenchMapper.class
             .getMethod("selectTodayCutMaterialDemandWeights", java.time.LocalDate.class).getAnnotation(Select.class).value());
         assertThat(sql).contains("SELECT p.tenant_id,", "dm.demand_date=#{today}",
             "dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED','COMPLETED')",
-            "dm.demand_quantity > 0", "p.product_attr=1", "GREATEST(dm.demand_quantity - COALESCE(dm.shipped_count,0), 0)",
+            "dm.demand_quantity > 0", InoutWorkbenchMapper.CUT_SALE_PRODUCT, "LOWER(TRIM(p.product_unit))", "GREATEST(dm.demand_quantity - COALESCE(dm.shipped_count,0), 0)",
             "WHEN p.material_num > 0 THEN p.material_num ELSE NULL END",
             "remaining > 0 AND unit_weight IS NULL", "GROUP BY material_product_id");
-        assertThat(sql).doesNotContain("dm.demand_date>=#{today}", "p.is_material_sold=1");
+        assertThat(sql).doesNotContain("dm.demand_date>=#{today}", "dm.product_unit");
         assertThat(tenant.parserSingle(sql.replaceAll("#\\{[^}]+}", "?"), null))
             .contains("FROM today_demands WHERE tenant_id = '1001'");
     }

@@ -93,7 +93,7 @@ class ProductionIndicatorsMysqlTest {
                 begin_actualdate DATE, end_actualdate DATE, begin_harvestdate DATE, end_harvestdate DATE,
                 plant_status VARCHAR(16) DEFAULT 'completed', harvest_status VARCHAR(16) DEFAULT 'completed',
                 actual_yield DECIMAL(12,3), expected_yield DECIMAL(12,3), rotated_at DATETIME, last_harvestdate DATE,
-                transplant_adjusted TINYINT DEFAULT 0)
+                transplant_adjusted TINYINT DEFAULT 0, is_pick TINYINT DEFAULT 2)
             """);
         sql("""
             CREATE TEMPORARY TABLE t_plant_plant_plan (id BIGINT, plan_year INT,
@@ -101,7 +101,7 @@ class ProductionIndicatorsMysqlTest {
             """);
         sql("""
             CREATE TEMPORARY TABLE t_plant_plot_info (id BIGINT PRIMARY KEY, plot_area DECIMAL(10,2),
-                plot_status INT DEFAULT 1, zone_id BIGINT,
+                plot_status INT DEFAULT 1, zone_id BIGINT, plot_type VARCHAR(16),
                 tenant_id VARCHAR(20) DEFAULT '1001', del_flag CHAR(1) DEFAULT '0')
             """);
         sql("""
@@ -123,7 +123,8 @@ class ProductionIndicatorsMysqlTest {
             """);
         sql("""
             CREATE TEMPORARY TABLE t_warehouse_planting_record (
-                id BIGINT PRIMARY KEY, crop_id BIGINT, tenant_id VARCHAR(20) DEFAULT '1001')
+                id BIGINT PRIMARY KEY, crop_id BIGINT, plot_id BIGINT, plant_date DATE, harvest_date DATE,
+                tenant_id VARCHAR(20) DEFAULT '1001', del_flag CHAR(1) DEFAULT '0')
             """);
         sql("""
             CREATE TEMPORARY TABLE t_plant_work_performance (
@@ -199,6 +200,8 @@ class ProductionIndicatorsMysqlTest {
         applyMigration(migrations.resolve("V202609301800__PLT-STAT-V12-plot-daily-snapshot.sql"));
         applyMigration(migrations.resolve("V202610011210__PLT-STAT-EXPORT-picking-snapshot.sql"));
         applyMigration(migrations.resolve("V202610031100__PLT-V7-R118-pick-activity-allocation.sql"));
+        applyMigration(migrations.resolve("V202610031540__PLT-V7-R137-R140-activity-intake.sql"));
+        applyMigration(migrations.resolve("V202610031640__PLT-V7-R147-pending-harvest-intake-snapshot.sql"));
 
         MybatisConfiguration config = new MybatisConfiguration(new Environment("local", new JdbcTransactionFactory(),
             new SingleConnectionDataSource(connection, true)));
@@ -249,6 +252,62 @@ class ProductionIndicatorsMysqlTest {
         if (connection != null) {
             connection.close();
         }
+    }
+
+    @Test
+    void dailyPendingHarvestProcessingUsesCurrentSeasonAndKeepsHistoricalUnknown() throws Exception {
+        LocalDate close = LocalDate.of(2025, 11, 30);
+        businessDate = close;
+        sql("INSERT INTO t_plant_plot_zone (id, zone_status) VALUES (1,1)");
+        sql("""
+            INSERT INTO t_plant_plot_info (id, zone_id, plot_status, plot_area, plot_type) VALUES
+            (10,1,3,2,'normal'),(20,1,3,2,'normal'),(30,1,3,2,'normal'),(40,1,3,2,'normal'),
+            (50,1,3,2,'normal'),(60,1,3,2,'nursery'),(70,1,3,2,'normal'),(80,1,3,2,'normal')
+            """);
+        sql("""
+            INSERT INTO t_plant_plant_details
+                (id, plot_id, crop_id, begin_actualdate, harvest_status, is_pick, activity_in_finished_at, rotated_at)
+            VALUES
+                (1,10,111,'2025-11-01','completed',2,NULL,NULL),
+                (2,10,222,'2025-11-01','completed',2,NULL,NULL),
+                (3,20,111,'2025-11-01','completed',2,NULL,NULL),
+                (4,30,111,'2025-11-01','picking',2,NULL,NULL),
+                (5,40,111,'2025-11-01','completed',1,NULL,NULL),
+                (6,50,111,'2025-11-01','completed',1,'2025-11-30 12:00:00',NULL),
+                (7,60,111,'2025-11-01','completed',2,NULL,NULL),
+                (8,70,111,'2025-11-01','completed',2,NULL,'2025-11-30 12:00:00'),
+                (9,80,111,'2025-11-01','completed',2,NULL,NULL)
+            """);
+        sql("""
+            INSERT INTO t_warehouse_planting_record (id, plot_id, crop_id, plant_date) VALUES
+                (1,10,111,'2025-11-01'),(2,10,222,'2025-11-01'),
+                (3,20,111,'2025-10-01'),(4,20,111,'2025-11-01'),
+                (5,30,111,'2025-11-01')
+            """);
+        sql("""
+            INSERT INTO t_warehouse_vegetable_handle (id, planting_record_id, is_weighed) VALUES
+                (1,1,0),(2,2,0),(3,3,0),(4,4,1),(5,5,0)
+            """);
+        captureSnapshot.accept(close);
+        assertThat(queryLong("SELECT COUNT(*) FROM t_plant_plot_status_daily WHERE is_pending_harvest_processing=1"))
+            .as("普通未收口去重、活动未收口、缺少当茬记录").isEqualTo(3);
+        sql("INSERT INTO t_plant_plot_snapshot_day (id,tenant_id,snap_date) VALUES (99,'1001','2025-11-29')");
+        businessDate = close.plusDays(1);
+        service.recalculate(close.minusDays(1), close);
+        session.clearCache();
+        var daily = service.query(close.minusDays(1), close).daily();
+        assertThat(daily.getFirst().pendingHarvestProcessingPlotCount()).isNull();
+        assertThat(daily.getLast().pendingHarvestProcessingPlotCount()).isEqualTo(3);
+        sql("UPDATE t_warehouse_vegetable_handle SET is_weighed=1");
+        sql("UPDATE t_plant_plant_details SET activity_in_finished_at=NOW() WHERE is_pick=1");
+        sql("UPDATE t_plant_plant_details SET rotated_at=NOW() WHERE plot_id=80");
+        captureSnapshot.accept(businessDate);
+        businessDate = businessDate.plusDays(1);
+        service.recalculate(close, close.plusDays(1));
+        session.clearCache();
+        var updated = service.query(close, close.plusDays(1)).daily();
+        assertThat(updated.getFirst().pendingHarvestProcessingPlotCount()).isEqualTo(3);
+        assertThat(updated.getLast().pendingHarvestProcessingPlotCount()).isZero();
     }
 
     @Test

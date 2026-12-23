@@ -11,6 +11,8 @@ import java.time.LocalDate;
 import java.util.List;
 
 public interface InoutWorkbenchMapper {
+    String CUT_SALE_PRODUCT = "p.product_attr=1 AND p.is_material_sold=1 AND p.is_delivery=1 "
+        + "AND p.product_status=0 AND p.belong_type='pork' AND p.del_flag='0'";
     /**
      * 原料卡门店需求为今日可履约需求尚未送至发货月台的 KG 数。
      * shipped_count 在打包送月台时已经扣减需求（不是到店量）。计件需求按每份原料用量折算。
@@ -22,7 +24,7 @@ public interface InoutWorkbenchMapper {
             SELECT p.tenant_id, p.product_material AS material_product_id,
                    CASE WHEN dm.demand_status = 'COMPLETED' THEN 0
                         ELSE GREATEST(dm.demand_quantity - COALESCE(dm.shipped_count,0), 0) END AS remaining,
-                   CASE WHEN LOWER(TRIM(COALESCE(NULLIF(dm.product_unit,''),p.product_unit))) IN ('kg','公斤') THEN 1
+                   CASE WHEN LOWER(TRIM(p.product_unit)) IN ('kg','公斤') THEN 1
                         WHEN p.material_num > 0 THEN p.material_num ELSE NULL END AS unit_weight
             FROM t_warehouse_demand_manage dm
             JOIN t_warehouse_product_info p ON p.id=dm.product_id AND p.tenant_id=dm.tenant_id
@@ -31,7 +33,8 @@ public interface InoutWorkbenchMapper {
               AND dm.demand_date=#{today}
               AND dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED','COMPLETED')
               AND dm.demand_quantity > 0
-              AND p.del_flag='0' AND p.belong_type='pork' AND p.product_attr=1
+              AND
+        """ + CUT_SALE_PRODUCT + """
               AND p.product_material IS NOT NULL
         )
         SELECT material_product_id,
@@ -51,10 +54,10 @@ public interface InoutWorkbenchMapper {
           FROM t_warehouse_product_info p
           JOIN t_warehouse_demand_manage dm ON dm.product_id=p.id AND dm.tenant_id=p.tenant_id
           JOIN t_md_store s ON s.id=dm.store_id AND s.tenant_id=dm.tenant_id AND s.del_flag='0'
-          WHERE p.product_material=#{materialProductId} AND p.product_attr=1
-            AND p.is_material_sold=1 AND p.is_delivery=1 AND p.product_status=0
-            AND p.belong_type='pork' AND p.del_flag='0' AND p.tenant_id='1001'
-            AND dm.demand_date>=#{today} AND dm.del_flag='0'
+          WHERE p.product_material=#{materialProductId} AND
+        """ + CUT_SALE_PRODUCT + """
+            AND p.tenant_id='1001'
+            AND dm.demand_date=#{today} AND dm.del_flag='0'
             AND dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED')
             AND dm.demand_quantity>COALESCE(dm.shipped_count,0)
         )
