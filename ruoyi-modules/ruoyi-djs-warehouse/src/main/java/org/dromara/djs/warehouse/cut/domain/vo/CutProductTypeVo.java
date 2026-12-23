@@ -59,4 +59,7 @@ public class CutProductTypeVo implements Serializable {
     /** 后台分割工作台：该原料当日是否存在有效门店需求（含已满足）。 */
     private Boolean hasTodayDemand;
 
+    /** 后台分割工作台：尚有不能从分割工作台直接外售的当日需求。 */
+    private Boolean hasNonDirectTodayDemand;
+
 }

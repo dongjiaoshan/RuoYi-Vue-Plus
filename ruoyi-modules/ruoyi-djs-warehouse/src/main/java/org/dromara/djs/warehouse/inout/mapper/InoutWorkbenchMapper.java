@@ -11,13 +11,14 @@ import java.time.LocalDate;
 import java.util.List;
 
 public interface InoutWorkbenchMapper {
-    String CUT_SALE_PRODUCT = "p.product_attr=1 AND p.is_material_sold=1 AND p.is_delivery=1 "
-        + "AND p.product_status=0 AND p.belong_type='pork' AND p.del_flag='0'";
+    String CUT_DEMAND_PRODUCT = "p.product_attr=1 AND p.belong_type='pork' AND p.del_flag='0'";
+    String CUT_DIRECT_SALE = "p.is_material_sold=1 AND p.is_delivery=1 AND p.product_status=0";
+    String CUT_SALE_PRODUCT = CUT_DEMAND_PRODUCT + " AND " + CUT_DIRECT_SALE;
     /**
-     * 原料卡门店需求为今日可履约需求尚未送至发货月台的 KG 数。
+     * 原料卡按生产产品关联原料汇总今日门店需求尚未送至发货月台的 KG 数。
      * shipped_count 在打包送月台时已经扣减需求（不是到店量）。计件需求按每份原料用量折算。
      * 当日有需求但已满足的原料返回 0；没有当日需求的原料不返回。
-     * 仍有需求但缺少计量规则的原料返回 null。
+     * 仍有需求但缺少计量规则的原料返回 null。V6 row266 的直接外售资格仅控制右侧出库候选。
      */
     @Select("""
         WITH today_demands AS (
@@ -25,7 +26,10 @@ public interface InoutWorkbenchMapper {
                    CASE WHEN dm.demand_status = 'COMPLETED' THEN 0
                         ELSE GREATEST(dm.demand_quantity - COALESCE(dm.shipped_count,0), 0) END AS remaining,
                    CASE WHEN LOWER(TRIM(p.product_unit)) IN ('kg','公斤') THEN 1
-                        WHEN p.material_num > 0 THEN p.material_num ELSE NULL END AS unit_weight
+                        WHEN p.material_num > 0 THEN p.material_num ELSE NULL END AS unit_weight,
+                   CASE WHEN
+        """ + CUT_DIRECT_SALE + """
+                   THEN 1 ELSE 0 END AS direct_sale
             FROM t_warehouse_demand_manage dm
             JOIN t_warehouse_product_info p ON p.id=dm.product_id AND p.tenant_id=dm.tenant_id
             JOIN t_md_store s ON s.id=dm.store_id AND s.tenant_id=dm.tenant_id AND s.del_flag='0'
@@ -34,13 +38,14 @@ public interface InoutWorkbenchMapper {
               AND dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED','COMPLETED')
               AND dm.demand_quantity > 0
               AND
-        """ + CUT_SALE_PRODUCT + """
+        """ + CUT_DEMAND_PRODUCT + """
               AND p.product_material IS NOT NULL
         )
         SELECT material_product_id,
                CASE WHEN SUM(CASE WHEN remaining > 0 AND unit_weight IS NULL THEN 1 ELSE 0 END) > 0 THEN NULL
                     ELSE SUM(CASE WHEN remaining > 0 THEN remaining * unit_weight ELSE 0 END)
-               END AS remaining_weight
+               END AS remaining_weight,
+               MAX(CASE WHEN remaining > 0 AND direct_sale = 0 THEN 1 ELSE 0 END) AS has_non_direct_demand
         FROM today_demands
         GROUP BY material_product_id
         """)

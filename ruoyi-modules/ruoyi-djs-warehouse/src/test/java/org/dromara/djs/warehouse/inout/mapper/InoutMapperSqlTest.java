@@ -62,9 +62,11 @@ class InoutMapperSqlTest {
             .getMethod("selectTodayCutMaterialDemandWeights", java.time.LocalDate.class).getAnnotation(Select.class).value());
         assertThat(sql).contains("SELECT p.tenant_id,", "dm.demand_date=#{today}",
             "dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED','COMPLETED')",
-            "dm.demand_quantity > 0", InoutWorkbenchMapper.CUT_SALE_PRODUCT, "LOWER(TRIM(p.product_unit))", "GREATEST(dm.demand_quantity - COALESCE(dm.shipped_count,0), 0)",
+            "dm.demand_quantity > 0", InoutWorkbenchMapper.CUT_DEMAND_PRODUCT, "LOWER(TRIM(p.product_unit))", "GREATEST(dm.demand_quantity - COALESCE(dm.shipped_count,0), 0)",
             "WHEN p.material_num > 0 THEN p.material_num ELSE NULL END",
-            "remaining > 0 AND unit_weight IS NULL", "GROUP BY material_product_id");
+            "remaining > 0 AND unit_weight IS NULL", "GROUP BY material_product_id",
+            "MAX(CASE WHEN remaining > 0 AND direct_sale = 0 THEN 1 ELSE 0 END) AS has_non_direct_demand");
+        assertThat(sql).doesNotContain(InoutWorkbenchMapper.CUT_SALE_PRODUCT);
         assertThat(sql).doesNotContain("dm.demand_date>=#{today}", "dm.product_unit");
         assertThat(tenant.parserSingle(sql.replaceAll("#\\{[^}]+}", "?"), null))
             .contains("FROM today_demands WHERE tenant_id = '1001'");

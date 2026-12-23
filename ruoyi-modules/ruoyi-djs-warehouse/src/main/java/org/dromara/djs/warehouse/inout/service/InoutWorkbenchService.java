@@ -77,12 +77,14 @@ public class InoutWorkbenchService {
         if (products.isEmpty()) {
             return products;
         }
-        Map<Long, BigDecimal> demandWeights = new HashMap<>();
+        Map<Long, CutMaterialDemandWeightVo> demands = new HashMap<>();
         workbenchMapper.selectTodayCutMaterialDemandWeights(LocalDate.now(ZoneId.of("Asia/Shanghai")))
-            .forEach(demand -> demandWeights.put(demand.materialProductId(), demand.remainingWeight()));
+            .forEach(demand -> demands.put(demand.materialProductId(), demand));
         products.forEach(product -> {
-            product.setHasTodayDemand(demandWeights.containsKey(product.getProductId()));
-            product.setTodayRemainingDemandWeight(demandWeights.getOrDefault(product.getProductId(), BigDecimal.ZERO));
+            CutMaterialDemandWeightVo demand = demands.get(product.getProductId());
+            product.setHasTodayDemand(demand != null);
+            product.setTodayRemainingDemandWeight(demand == null ? BigDecimal.ZERO : demand.remainingWeight());
+            product.setHasNonDirectTodayDemand(demand != null && demand.hasNonDirectDemand());
         });
         return products;
     }

@@ -113,9 +113,9 @@ class InoutWorkbenchServiceTest {
         noDemand.setProductId(5L);
         when(cutService.queryCutProductTypes()).thenReturn(List.of(pending, fulfilled, unconfigured, noDemand));
         when(workbenchMapper.selectTodayCutMaterialDemandWeights(any())).thenReturn(List.of(
-            new CutMaterialDemandWeightVo(2L, new BigDecimal("2.375")),
-            new CutMaterialDemandWeightVo(3L, BigDecimal.ZERO),
-            new CutMaterialDemandWeightVo(4L, null)));
+            new CutMaterialDemandWeightVo(2L, new BigDecimal("2.375"), true),
+            new CutMaterialDemandWeightVo(3L, BigDecimal.ZERO, false),
+            new CutMaterialDemandWeightVo(4L, null, true)));
 
         assertThat(service.cutProducts()).containsExactly(pending, fulfilled, unconfigured, noDemand);
         assertThat(pending.getTodayRemainingDemandWeight()).isEqualByComparingTo("2.375");
@@ -124,6 +124,10 @@ class InoutWorkbenchServiceTest {
         assertThat(noDemand.getTodayRemainingDemandWeight()).isZero();
         assertThat(List.of(pending, fulfilled, unconfigured)).allMatch(p -> Boolean.TRUE.equals(p.getHasTodayDemand()));
         assertThat(noDemand.getHasTodayDemand()).isFalse();
+        assertThat(pending.getHasNonDirectTodayDemand()).isTrue();
+        assertThat(fulfilled.getHasNonDirectTodayDemand()).isFalse();
+        assertThat(unconfigured.getHasNonDirectTodayDemand()).isTrue();
+        assertThat(noDemand.getHasNonDirectTodayDemand()).isFalse();
         verify(workbenchMapper).selectTodayCutMaterialDemandWeights(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")));
     }
     @Test void cutCardsUseTheSameReceivingAgeForPickedAndUnpickedHalves() {
