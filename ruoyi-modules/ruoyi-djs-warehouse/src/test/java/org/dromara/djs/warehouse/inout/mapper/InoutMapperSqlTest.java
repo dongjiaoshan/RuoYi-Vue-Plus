@@ -52,23 +52,33 @@ class InoutMapperSqlTest {
             .contains("tenant_id = '1001'");
     }
     @Test void cutDemandCteExposesTenantAndUsesOnlyTodayEligibleProduction() throws Exception {
-        String sql=String.join(" ",InoutWorkbenchMapper.class.getMethod("selectCutStoreDemands",Long.class,java.time.LocalDate.class).getAnnotation(Select.class).value());
+        String sql=String.join(" ",InoutWorkbenchMapper.class.getMethod("selectCutStoreDemands",Long.class,java.time.LocalDate.class,boolean.class).getAnnotation(Select.class).value());
         assertThat(sql).contains("SELECT p.tenant_id,", "dm.demand_date=#{today}", "p.product_material=#{materialProductId}",
-            "p.is_material_sold=1", "p.product_attr=1", "p.product_status=0", "p.is_delivery=1");
+            "p.is_material_sold=1", "p.product_attr=1", "p.product_status=0", "p.is_delivery=1",
+            "#{includePreparation}=1 OR (", "direct_sale_eligible", "material_demand_weight");
         assertThat(sql).doesNotContain("dm.demand_date>=#{today}", "'COMPLETED'");
     }
     @Test void cardDemandDistinguishesTodaysSatisfiedAndMissingDemand() throws Exception {
         String sql = String.join(" ", InoutWorkbenchMapper.class
-            .getMethod("selectTodayCutMaterialDemandWeights", java.time.LocalDate.class).getAnnotation(Select.class).value());
+            .getMethod("selectTodayCutMaterialDemandWeights", java.time.LocalDate.class, Long.class).getAnnotation(Select.class).value());
         assertThat(sql).contains("SELECT p.tenant_id,", "dm.demand_date=#{today}",
-            "dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED','COMPLETED')",
+            "dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED')",
+            "dm.demand_status = 'COMPLETED' AND dm.demand_quantity <= COALESCE(dm.shipped_count,0)",
+            "#{materialProductId,jdbcType=BIGINT} IS NULL OR p.product_material=#{materialProductId,jdbcType=BIGINT}",
             "dm.demand_quantity > 0", InoutWorkbenchMapper.CUT_DEMAND_PRODUCT, "LOWER(TRIM(p.product_unit))", "GREATEST(dm.demand_quantity - COALESCE(dm.shipped_count,0), 0)",
             "WHEN p.material_num > 0 THEN p.material_num ELSE NULL END",
             "remaining > 0 AND unit_weight IS NULL", "GROUP BY material_product_id",
             "MAX(CASE WHEN remaining > 0 AND direct_sale = 0 THEN 1 ELSE 0 END) AS has_non_direct_demand");
-        assertThat(sql).doesNotContain(InoutWorkbenchMapper.CUT_SALE_PRODUCT);
+        assertThat(sql).doesNotContain("#{includePreparation}");
         assertThat(sql).doesNotContain("dm.demand_date>=#{today}", "dm.product_unit");
         assertThat(tenant.parserSingle(sql.replaceAll("#\\{[^}]+}", "?"), null))
             .contains("FROM today_demands WHERE tenant_id = '1001'");
+    }
+    @Test void packingDemandDeductionRevalidatesOpenStatusAndRemainingQuantity() throws Exception {
+        String sql = String.join(" ", org.dromara.djs.warehouse.demand.mapper.DemandManageMapper.class
+            .getMethod("incrementShipped", Long.class, String.class, java.math.BigDecimal.class)
+            .getAnnotation(org.apache.ibatis.annotations.Update.class).value());
+        assertThat(sql).contains("demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED')",
+            "COALESCE(shipped_count, 0) + #{delta} <= demand_quantity");
     }
 }

@@ -13,7 +13,6 @@ import java.util.List;
 public interface InoutWorkbenchMapper {
     String CUT_DEMAND_PRODUCT = "p.product_attr=1 AND p.belong_type='pork' AND p.del_flag='0'";
     String CUT_DIRECT_SALE = "p.is_material_sold=1 AND p.is_delivery=1 AND p.product_status=0";
-    String CUT_SALE_PRODUCT = CUT_DEMAND_PRODUCT + " AND " + CUT_DIRECT_SALE;
     /**
      * 原料卡按生产产品关联原料汇总今日门店需求尚未送至发货月台的 KG 数。
      * shipped_count 在打包送月台时已经扣减需求（不是到店量）。计件需求按每份原料用量折算。
@@ -35,11 +34,13 @@ public interface InoutWorkbenchMapper {
             JOIN t_md_store s ON s.id=dm.store_id AND s.tenant_id=dm.tenant_id AND s.del_flag='0'
             WHERE dm.tenant_id='1001' AND dm.del_flag='0'
               AND dm.demand_date=#{today}
-              AND dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED','COMPLETED')
+              AND (dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED')
+                   OR (dm.demand_status = 'COMPLETED' AND dm.demand_quantity <= COALESCE(dm.shipped_count,0)))
               AND dm.demand_quantity > 0
               AND
         """ + CUT_DEMAND_PRODUCT + """
               AND p.product_material IS NOT NULL
+              AND (#{materialProductId,jdbcType=BIGINT} IS NULL OR p.product_material=#{materialProductId,jdbcType=BIGINT})
         )
         SELECT material_product_id,
                CASE WHEN SUM(CASE WHEN remaining > 0 AND unit_weight IS NULL THEN 1 ELSE 0 END) > 0 THEN NULL
@@ -49,35 +50,47 @@ public interface InoutWorkbenchMapper {
         FROM today_demands
         GROUP BY material_product_id
         """)
-    List<CutMaterialDemandWeightVo> selectTodayCutMaterialDemandWeights(@Param("today") LocalDate today);
+    List<CutMaterialDemandWeightVo> selectTodayCutMaterialDemandWeights(@Param("today") LocalDate today,
+                                                                      @Param("materialProductId") Long materialProductId);
 
     @Select("""
         WITH eligible AS (
           SELECT p.tenant_id, dm.store_id, s.store_name, p.id AS product_id, p.product_name, p.product_unit,
                  p.material_num AS configured_measure_weight,
-                 dm.demand_quantity-COALESCE(dm.shipped_count,0) AS remaining
+                 dm.demand_quantity-COALESCE(dm.shipped_count,0) AS remaining,
+                 CASE WHEN
+        """ + CUT_DIRECT_SALE + """
+                   THEN 1 ELSE 0 END AS direct_sale_eligible
           FROM t_warehouse_product_info p
           JOIN t_warehouse_demand_manage dm ON dm.product_id=p.id AND dm.tenant_id=p.tenant_id
           JOIN t_md_store s ON s.id=dm.store_id AND s.tenant_id=dm.tenant_id AND s.del_flag='0'
           WHERE p.product_material=#{materialProductId} AND
-        """ + CUT_SALE_PRODUCT + """
+        """ + CUT_DEMAND_PRODUCT + """
             AND p.tenant_id='1001'
             AND dm.demand_date=#{today} AND dm.del_flag='0'
             AND dm.demand_status IN ('CONFIRMED','IN_PRODUCTION','PARTIAL_SHIPPED')
             AND dm.demand_quantity>COALESCE(dm.shipped_count,0)
+            AND (#{includePreparation}=1 OR (
+        """ + CUT_DIRECT_SALE + """
+            ))
         )
         SELECT store_id,store_name,product_id,product_name,product_unit,
                SUM(remaining) AS demand_quantity,
                CASE WHEN LOWER(TRIM(product_unit)) IN ('kg','公斤') THEN SUM(remaining)
                  ELSE COALESCE(configured_measure_weight,0) END AS measure_weight,
                CASE WHEN LOWER(TRIM(product_unit)) IN ('kg','公斤') THEN SUM(remaining)
-                 ELSE COALESCE(configured_measure_weight,0) END AS minimum_weight
+                 ELSE COALESCE(configured_measure_weight,0) END AS minimum_weight,
+               CASE WHEN LOWER(TRIM(product_unit)) IN ('kg','公斤') THEN SUM(remaining)
+                    WHEN configured_measure_weight > 0 THEN SUM(remaining) * configured_measure_weight
+                    ELSE NULL END AS material_demand_weight,
+               direct_sale_eligible
         FROM eligible
-        GROUP BY store_id,store_name,product_id,product_name,product_unit,configured_measure_weight
+        GROUP BY store_id,store_name,product_id,product_name,product_unit,configured_measure_weight,direct_sale_eligible
         ORDER BY store_name,product_name,product_id,store_id
         """)
     List<CutStoreDemandVo> selectCutStoreDemands(@Param("materialProductId") Long materialProductId,
-                                               @Param("today") LocalDate today);
+                                               @Param("today") LocalDate today,
+                                               @Param("includePreparation") boolean includePreparation);
 
     /** 列表与完成判定共用原始入库重：原入库事实→同半扇源行→领用时冻结重量+预冷损耗。 */
     String CUT_ORIGINAL_IN_WEIGHT_SQL = "COALESCE("

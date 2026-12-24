@@ -2189,8 +2189,8 @@ public class ProductProductionServiceImpl
             }
             int rows = demandManageMapper.incrementShipped(demand.getId(), TENANT_V1, take);
             if (rows == 0) {
-                // 上界守卫未命中：并发打包已把剩余份数吃掉（或需求行已删）→ 拒绝本次打包，整事务回滚。
-                throw new ServiceException("打包份数超过该需求剩余份数（存在并发打包），请刷新需求后重试");
+                // 需求状态或剩余量已变，本次产出及库存扣减一并回滚。
+                throw new ServiceException("门店需求已变化（可能存在并发打包、关闭或取消），请刷新需求后重试");
             }
             log.info("[PACK-DEMAND-DEDUCT] 打包即扣需求 demandId={} demandDate={} productId={} storeId={} take={} left={}",
                 demand.getId(), demand.getDemandDate(), productId, storeId, take, left.subtract(take));
@@ -2336,7 +2336,7 @@ public class ProductProductionServiceImpl
      * 把 {@link #planKgDemandRows} 规划好的需求行逐行扣满。
      *
      * <p>每行扣该行剩余量（{@link #rowRemain}），DB 端上界守卫（{@code shipped_count + take <= demand_quantity}）
-     * 恒成立 → 该行备齐。守卫未命中（affected==0，并发已履约或需求行已删）→ 抛 {@link ServiceException}
+     * 恒成立 → 该行备齐。守卫未命中（affected==0，并发已履约或需求已关闭）→ 抛 {@link ServiceException}
      * 触发整事务回滚（本次产出记录一并撤销），不留半截写入。</p>
      *
      * @param plannedRows {@link #planKgDemandRows} 的返回值（空 = 不扣）
@@ -2358,8 +2358,7 @@ public class ProductProductionServiceImpl
             }
             int rows = demandManageMapper.incrementShipped(demand.getId(), TENANT_V1, take);
             if (rows == 0) {
-                // 并发履约已把剩余量吃掉（或需求行已删）→ 拒绝本次打包，整事务回滚。
-                throw new ServiceException("需求已被并发履约，请刷新后重试");
+                throw new ServiceException("门店需求已变化（可能被并发履约、关闭或取消），请刷新后重试");
             }
             log.info("[PACK-DEMAND-DEDUCT-KG] KG 打包扣满需求 demandId={} demandDate={} productId={} storeId={} weighedKg={} take={} affected={}",
                 demand.getId(), demand.getDemandDate(), productId, storeId, weighedKg, take, rows);
