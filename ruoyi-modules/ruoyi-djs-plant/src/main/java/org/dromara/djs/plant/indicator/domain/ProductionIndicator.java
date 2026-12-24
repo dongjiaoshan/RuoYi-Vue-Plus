@@ -20,7 +20,8 @@ public final class ProductionIndicator {
         int rotationWaitDaysSum, int rotationWaitValidCount, int rotationUnmatchedCount,
         int disasterPlotCount, BigDecimal harvestPerformancePerPersonEstimate, int harvestDockUnmatchedCount,
         Integer idlePlotCount, BigDecimal idleArea, BigDecimal inFieldArea, Integer inFieldCropCount,
-        Integer inFieldPlotCount, Integer totalPlotCount, Integer overdueHarvestPlotCount, Integer pendingRotationPlotCount
+        Integer inFieldPlotCount, Integer totalPlotCount, Integer overdueHarvestPlotCount, Integer pendingRotationPlotCount,
+        Integer pendingHarvestProcessingPlotCount
     ) {
 
         public BigDecimal getRotationWaitAverageDays() {

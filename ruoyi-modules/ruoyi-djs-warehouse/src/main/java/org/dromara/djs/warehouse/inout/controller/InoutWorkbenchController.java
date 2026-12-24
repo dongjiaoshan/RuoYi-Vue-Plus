@@ -48,8 +48,9 @@ public class InoutWorkbenchController {
 
     @SaCheckPermission("djs:warehouse:inout:query")
     @GetMapping("/cut/store-demands")
-    public R<List<CutStoreDemandVo>> cutStoreDemands(@RequestParam Long materialProductId) {
-        return R.ok(service.cutStoreDemands(materialProductId));
+    public R<?> cutStoreDemands(@RequestParam Long materialProductId,
+                                @RequestParam(defaultValue = "false") boolean includePreparation) {
+        return includePreparation ? R.ok(service.cutStoreDemandView(materialProductId)) : R.ok(service.cutStoreDemands(materialProductId));
     }
 
     @SaCheckPermission("djs:warehouse:inout:query")

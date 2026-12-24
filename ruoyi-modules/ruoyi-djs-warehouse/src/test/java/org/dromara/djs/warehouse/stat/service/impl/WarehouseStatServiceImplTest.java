@@ -275,7 +275,7 @@ class WarehouseStatServiceImplTest {
     }
 
     @Test
-    @DisplayName("月表屠宰出品率按重量汇总，白条出品率按正值日平均")
+    @DisplayName("月表白条出品率用重量合计，小程序矩阵保留正值日平均")
     void testMonthlyRatesFromCohortBases() {
         stubCohort(0, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
             BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
@@ -288,6 +288,8 @@ class WarehouseStatServiceImplTest {
             Map.entry("sumCutBar", bd("200")),
             Map.entry("sumBarWeight", bd("300")),
             Map.entry("sumBarPigCount", 3),
+            Map.entry("sumBarYieldNumerWeight", bd("120")),
+            Map.entry("sumBarYieldBaseWeight", bd("400")),
             Map.entry("sumDailyBarRate", bd("100")),
             Map.entry("positiveBarRateDays", 2),
             Map.entry("cutLoss", bd("4")),
@@ -304,7 +306,7 @@ class WarehouseStatServiceImplTest {
         assertThat(m.getStatMonth()).isEqualTo(MONTH);
         assertThat(m.getSlaughterCount()).isEqualTo(7);
         assertThat(m.getSlaughterRate()).isEqualByComparingTo("84.000");
-        assertThat(m.getBarYieldRate()).isEqualByComparingTo("50.00");
+        assertThat(m.getBarYieldRate()).isEqualByComparingTo("30.00");
         assertThat(m.getCutYieldRate()).isEqualByComparingTo("75.000");
         assertThat(m.getSourceMarketingCount()).isEqualTo(2);
         assertThat(m.getSourceMarketingAvgWeight()).isEqualByComparingTo("130.000");
@@ -316,7 +318,7 @@ class WarehouseStatServiceImplTest {
     }
 
     @Test
-    @DisplayName("月表基数全零时，屠宰出品率仍为空，白条出品率和分割率为零")
+    @DisplayName("月表基数全零时，屠宰与白条出品率为空，分割率为零")
     void testMonthlyZeroBasesYieldNull() {
         stubCohort(0, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
             BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
@@ -335,7 +337,7 @@ class WarehouseStatServiceImplTest {
         WarehouseMonthlyRecord m = captor.getValue();
 
         assertThat(m.getSlaughterRate()).isNull();
-        assertThat(m.getBarYieldRate()).isEqualByComparingTo("0.00");
+        assertThat(m.getBarYieldRate()).isNull();
         assertThat(m.getCutYieldRate()).isEqualByComparingTo("0.00");
     }
 

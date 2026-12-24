@@ -49,8 +49,14 @@ public final class TraceContentConst {
 
     // ===== 果蔬链合成工序节点（非 trace_event 落地，veg 聚合时按上游业务表时间补造，见 fillVeg）=====
 
-    /** 播种（果蔬链：种植起始）。 */
+    /** 种植（果蔬链：非移栽作物）。 */
     public static final String SOWING = "sowing";
+
+    /** 播种（果蔬链：移栽作物）。 */
+    public static final String SEED_SOW = "seed_sow";
+
+    /** 移栽（果蔬链：移栽或育苗挪苗落地）。 */
+    public static final String TRANSPLANTING = "transplanting";
 
     /** 采摘（果蔬链：采摘起始；字典 label「采摘」，邓博 row19）。 */
     public static final String HARVEST = "harvest";

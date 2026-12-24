@@ -152,6 +152,7 @@ Three-layer Maven hierarchy — keep new code in the layer that matches its role
 | 8110-8199 | 种植看板（dashboard）| PLT-DASH-001 用 8110-8111 |
 | 8200-8299 | 班组绩效（work_performance）| PLT-PERF-001（D12）|
 | 8300-8399 | 需求反馈（作物需求的种植端回复，与 12040 共表 t_plant_crop_demand）| V6-R153 用 8300-8302 |
+| 8310 | 农事追溯（farmTrace）| V7 102–109 |
 | 8500-8599 | mp 种植工操作（采收录入等）| PLT-PICK-001（D12）|
 
 仓库域 9000-9999 二级分段（D11 closing 固化）：

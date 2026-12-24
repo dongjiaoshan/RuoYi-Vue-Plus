@@ -210,4 +210,15 @@ public interface DjsUserExtMapper {
         </script>
         """)
     List<Map<String, Object>> selectNickNamesByIds(@Param("ids") Collection<Long> ids);
+
+    /** 农事登记人昵称，包含停用账号。 */
+    @Select("""
+        <script>
+        SELECT user_id AS userId, nick_name AS nickName
+        FROM sys_user
+        WHERE del_flag = '0' AND user_id IN
+          <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        </script>
+        """)
+    List<Map<String, Object>> selectRegistrantNickNames(@Param("ids") Collection<Long> ids);
 }

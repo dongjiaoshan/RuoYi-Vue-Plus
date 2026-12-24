@@ -114,6 +114,8 @@ public interface PlantWorkPerformanceMapper extends BaseMapperPlus<PlantWorkPerf
            AND a.pick_dest IS NOT NULL
            AND a.daily_weight > 0
            AND DATE_FORMAT(a.activity_date, '%Y-%m') = #{statMonth}
+           AND NOT EXISTS (SELECT 1 FROM t_plant_activity_allocation x
+                            WHERE x.tenant_id = a.tenant_id AND x.activity_id = a.id AND x.del_flag = '0')
         """)
     List<PlotCropTeamRow> selectActivityDirectTeamsByMonth(@Param("statMonth") String statMonth);
 
@@ -141,9 +143,30 @@ public interface PlantWorkPerformanceMapper extends BaseMapperPlus<PlantWorkPerf
            AND a.pick_dest IS NOT NULL
            AND a.daily_weight > 0
            AND DATE_FORMAT(a.activity_date, '%Y-%m') = #{statMonth}
+           AND NOT EXISTS (SELECT 1 FROM t_plant_activity_allocation x
+                            WHERE x.tenant_id = a.tenant_id AND x.activity_id = a.id AND x.del_flag = '0')
          GROUP BY a.crop_id, a.plot_id
         """)
     List<PerfActivityAggRow> selectActivityAggByMonth(@Param("statMonth") String statMonth);
+
+    /** 先把单笔活动按其实际班组拆开，再按绩效维度汇总。 */
+    @Select("""
+        SELECT t.team_id AS teamId, a.crop_id AS cropId, a.product_id AS productId,
+               COALESCE(a.perf_percent, 100) AS perfPercent,
+               ROUND(SUM(CAST(COALESCE(a.pick_weight, a.daily_weight) AS DECIMAL(24, 9)) / t.team_count), 3) AS pickWeight
+          FROM t_plant_plant_activity a
+          JOIN (
+              SELECT activity_id, team_id, COUNT(*) OVER (PARTITION BY activity_id) AS team_count
+                FROM t_plant_activity_team
+               WHERE tenant_id = '1001' AND del_flag = '0'
+          ) t ON t.activity_id = a.id
+         WHERE a.tenant_id = '1001' AND a.del_flag = '0' AND a.pick_dest IN ('sale', 'veg_fresh')
+           AND a.daily_weight > 0 AND DATE_FORMAT(a.activity_date, '%Y-%m') = #{statMonth}
+           AND EXISTS (SELECT 1 FROM t_plant_activity_allocation x
+                        WHERE x.tenant_id = a.tenant_id AND x.activity_id = a.id AND x.del_flag = '0')
+         GROUP BY t.team_id, a.crop_id, a.product_id, COALESCE(a.perf_percent, 100)
+        """)
+    List<PerfAggRow> selectAllocatedActivityAggByMonth(@Param("statMonth") String statMonth);
 
     /**
      * 按地块集合解析 地块 × 作物 → 采收班组（row12 平摊归属）。

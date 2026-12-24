@@ -264,7 +264,8 @@ final class ProductionIndicatorCalculator {
             snapshot == null ? null : snapshot.inFieldPlotCount(),
             snapshot == null ? null : snapshot.totalPlotCount(),
             snapshot == null ? null : snapshot.overdueHarvestPlotCount(),
-            snapshot == null ? null : snapshot.pendingRotationPlotCount());
+            snapshot == null ? null : snapshot.pendingRotationPlotCount(),
+            snapshot == null ? null : snapshot.pendingHarvestProcessingPlotCount());
     }
 
     Monthly monthly(YearMonth period, Totals snapshot) {

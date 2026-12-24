@@ -7,7 +7,9 @@ import org.dromara.djs.breed.dashboard.domain.StockStructureBuckets;
 import org.dromara.djs.breed.dashboard.domain.StockStructureBuckets.Dimension;
 import org.dromara.djs.breed.dashboard.domain.vo.FarmIndicatorRecordVo;
 import org.dromara.djs.breed.dashboard.domain.vo.MonthlyProductionStatVo;
+import org.dromara.djs.breed.dashboard.mapper.AggregateQueryMapper;
 import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper;
+import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper.FatteningAgeCounts;
 import org.dromara.djs.breed.dashboard.mapper.StockStructureMapper.StructureDayRow;
 import org.dromara.djs.breed.dashboard.service.IDashboardService;
 import org.dromara.djs.common.export.ExportGranularity;
@@ -25,6 +27,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +48,7 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
 
     private final IDashboardService dashboardService;
     private final StockStructureMapper stockStructureMapper;
+    private final AggregateQueryMapper aggregateMapper;
     private final IAgeBucketingService ageBucketing;
 
     @Override
@@ -99,6 +103,12 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
         dashboardService.listIndicatorRecords(start, end).forEach(day -> days.put(day.getStatDate(), day));
         NavigableMap<LocalDate, Map<String, Integer>> structure = structure(start, end);
 
+        Map<LocalDate, FatteningAgeCounts> fatteningAges = new HashMap<>();
+        if (query.granularity() == ExportGranularity.DAY) {
+            stockStructureMapper.selectFatteningAgeCounts(currentTenant(), start, end)
+                .forEach(row -> fatteningAges.put(row.statDate(), row));
+        }
+
         List<IndicatorExportRow> rows = new ArrayList<>();
         for (Period period : periods) {
             Map<String, Object> values = switch (query.granularity()) {
@@ -114,11 +124,21 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
                 values.put("x.returnEmptyAbortion", yearReturnEmptyAbortion(period));
             } else if (query.granularity() == ExportGranularity.MONTH) {
                 values.put("x.returnEmptyAbortion", sum(values, "returnHeatCount", "emptySowCount", "abortionCount"));
+                values.put("x.weanBreedOverSeven", aggregateMapper.sumWeanMateIntervalRange(currentTenant(),
+                    period.start().atStartOfDay(), period.end().plusDays(1).atStartOfDay()).get("overSevenCount"));
             }
             addExtras(values, days.subMap(period.start(), true, period.end(), true), structure.floorEntry(period.end()),
                 period, query.granularity() == ExportGranularity.DAY);
             if (query.granularity() == ExportGranularity.DAY) {
                 BreedDailyRatios.put(values, days.get(period.start()));
+                FatteningAgeCounts counts = fatteningAges.get(period.start());
+                if (counts != null) {
+                    values.put("x.over365MonthEnd", counts.monthEnd());
+                    values.put("x.over365Week1", counts.throughWeek1());
+                    values.put("x.over365Week2", counts.throughWeek2() - counts.throughWeek1());
+                    values.put("x.over365Week3", counts.throughWeek3() - counts.throughWeek2());
+                    values.put("x.over365Week4", counts.throughWeek4() - counts.throughWeek3());
+                }
             }
             rows.add(new IndicatorExportRow(period.label(), null, values));
         }
@@ -129,6 +149,7 @@ public class BreedIndicatorExportProvider implements IndicatorExportProvider {
     public List<String> dataNotes(IndicatorExportQuery query) {
         return List.of(
             "存栏结构（母猪状态、胎次、怀孕天数、后备周龄、育肥与仔猪日龄）和总存栏按每天收盘的猪只记录计算，2026-07-05 之前没有记录，显示为空；月、年取期末那天。后备周龄、育肥与仔猪日龄按出生日期算，分档与小程序库存分布一致，育肥分档取后台「育肥日龄阶段配置」。",
+            "满365天头数：按当天在养育肥猪快照，2026-07-05 起有数。",
             "疫苗、保健、治疗头次依赖用药登记；没有登记的日子为 0。",
             "断奶称重目前全部是默认的 5 kg（小程序断奶页按字典默认值带出，未实际称重），断奶均重、进栏均重不反映真实重量。",
             "按日导出的健仔、胎次、怀孕天数、断配间隔、分娩率等与月表用同一计算，只是区间取当天；当天没有这类业务时为空。比率不要跨日平均，月值请按月导出。",

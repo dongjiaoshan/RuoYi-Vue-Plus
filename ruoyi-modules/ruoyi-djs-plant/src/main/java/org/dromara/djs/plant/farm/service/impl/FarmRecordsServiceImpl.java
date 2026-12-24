@@ -10,9 +10,9 @@ import org.dromara.common.core.utils.StringUtils;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.common.satoken.utils.LoginHelper;
-import org.dromara.common.tenant.helper.TenantHelper;
 import org.dromara.djs.common.base.DjsBaseServiceImpl;
 import org.dromara.djs.common.image.service.ImageUrlResolver;
+import org.dromara.djs.common.mapper.DjsUserExtMapper;
 import org.dromara.djs.plant.activity.service.IPlantActivityService;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
@@ -33,6 +33,8 @@ import org.dromara.djs.plant.farm.domain.vo.CropZoneCountVo;
 import org.dromara.djs.plant.farm.domain.vo.FarmCropTargetCardVo;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
 import org.dromara.djs.plant.farm.mapper.FarmRecordsMapper;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
+import org.dromara.djs.plant.farm.service.FarmRecordFields;
 import org.dromara.djs.plant.farm.service.IFarmRecordsService;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
 import org.dromara.djs.plant.plan.mapper.PlantDetailsMapper;
@@ -53,7 +55,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -75,7 +76,7 @@ import java.util.stream.Collectors;
  *   <li>{@link #submitRotation}：置 {@code plot_info.plot_status=1}（plant_status='completed' + end_actualdate 归「种植完成」finishPlant 独占，退茬不写）</li>
  * </ul>
  *
- * <p>业务码 {@code record_no} 格式 {@code FRyyyyMMddNNNN}（NNNN 当日 4 位序号，inline mapper.selectMaxRecordNoByPrefix）。
+ * <p>业务码 {@code record_no} 格式 {@code FRyyyyMMddNNNN}（NNNN 当日 4 位序号）。
  * 序号锁通过 record_no UNIQUE 在 DB 层兜底（并发场景下后写者拿 SQLIntegrityConstraintViolationException → service 上抛
  * ServiceException 由 mp 重试）。V1 单农场 mp 并发量极低，不引入 Redisson 分布式锁（与 PlantPlanServiceImpl 同范式）。</p>
  *
@@ -87,7 +88,6 @@ import java.util.stream.Collectors;
 public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper, FarmRecords>
     implements IFarmRecordsService {
 
-    private static final DateTimeFormatter DATE_NUMERIC = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     /** 损失率预警阈值（≥30% 自动置 isWarning=1）。 */
     private static final BigDecimal WARNING_LOSS_RATE = new BigDecimal("30");
@@ -119,6 +119,9 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
     private final org.dromara.djs.plant.team.service.PlantTeamLinkService teamLinkService;
     private final IPlantPlanService plantPlanService;
     private final PlotIdleIntervalService idleIntervals;
+    private final FarmRecordFields recordFields;
+    private final FarmLifecycleRecordService lifecycleRecords;
+    private final DjsUserExtMapper users;
 
     public FarmRecordsServiceImpl(FarmRecordsMapper baseMapper,
                                   PlotInfoMapper plotInfoMapper,
@@ -131,7 +134,10 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
                                   IPlantActivityService plantActivityService,
                                   org.dromara.djs.plant.team.service.PlantTeamLinkService teamLinkService,
                                   IPlantPlanService plantPlanService,
-                                  PlotIdleIntervalService idleIntervals) {
+                                  PlotIdleIntervalService idleIntervals,
+                                  FarmRecordFields recordFields,
+                                  FarmLifecycleRecordService lifecycleRecords,
+                                  DjsUserExtMapper users) {
         super(baseMapper);
         this.plotInfoMapper = plotInfoMapper;
         this.plotZoneMapper = plotZoneMapper;
@@ -144,6 +150,9 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
         this.teamLinkService = teamLinkService;
         this.plantPlanService = plantPlanService;
         this.idleIntervals = idleIntervals;
+        this.recordFields = recordFields;
+        this.lifecycleRecords = lifecycleRecords;
+        this.users = users;
     }
 
     /**
@@ -179,7 +188,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             throw new ServiceException("不支持的空地农事类型: " + bo.getFarmType());
         }
         FarmRecords r = new FarmRecords();
-        buildBase(r, bo.getFarmType(), bo.getPlotId(), null, null,
+        recordFields.populate(r, bo.getFarmType(), bo.getPlotId(), null, null,
             firstFarmTeam(effFarmTeams(bo.getFarmByIds(), bo.getFarmBy())), bo.getFarmDate(),
             bo.getProofOssIds(), bo.getRemark());
         r.setTillageType(bo.getTillageType());
@@ -196,7 +205,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             throw new ServiceException("不支持的生长阶段农事类型: " + bo.getFarmType());
         }
         FarmRecords r = new FarmRecords();
-        buildBase(r, bo.getFarmType(), bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
+        recordFields.populate(r, bo.getFarmType(), bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
             firstFarmTeam(effFarmTeams(bo.getFarmByIds(), bo.getFarmBy())),
             bo.getFarmDate(), bo.getProofOssIds(), bo.getRemark());
         r.setOperatorUserId(bo.getOperatorUserId());
@@ -211,7 +220,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
         // 多次录入累计校验（row79）：同批次（crop+plot+plant）历史损失率 + 本次 不得超过 100%。
         requireDisasterLossWithinCap(bo.getCropId(), bo.getPlotId(), bo.getPlantId(), bo.getLossRate());
         FarmRecords r = new FarmRecords();
-        buildBase(r, "disaster", bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
+        recordFields.populate(r, "disaster", bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
             firstFarmTeam(effFarmTeams(bo.getFarmByIds(), bo.getFarmBy())),
             bo.getFarmDate(), bo.getProofOssIds(), bo.getRemark());
         r.setDisasterType(bo.getDisasterType());
@@ -246,7 +255,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
                 bo.getPlantId(), bo.getPlotId(), bo.getCropId(), bo.getTransplantPlot());
         }
         FarmRecords r = new FarmRecords();
-        buildBase(r, "transplant", bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
+        recordFields.populate(r, "transplant", bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
             firstFarmTeam(effFarmTeams(bo.getFarmByIds(), bo.getFarmBy())),
             bo.getFarmDate(), bo.getProofOssIds(), bo.getRemark());
         r.setTransplantPlot(bo.getTransplantPlot());
@@ -339,8 +348,9 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long submitRotation(RotationRecordBo bo) {
+        cropInfoMapper.lockForPick(bo.getCropId());
         FarmRecords r = new FarmRecords();
-        buildBase(r, "rotation", bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
+        recordFields.populate(r, "rotation", bo.getPlotId(), bo.getCropId(), bo.getPlantId(),
             firstFarmTeam(effFarmTeams(bo.getFarmByIds(), bo.getFarmBy())),
             bo.getFarmDate(), bo.getProofOssIds(), bo.getRemark());
         r.setPlantDetailId(applyRotationSideEffect(bo.getPlotId(), bo.getCropId(), bo.getFarmDate()));
@@ -359,9 +369,14 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             throw new ServiceException("不支持的批量农事类型: " + type);
         }
         int count = 0;
+        if (isRotation) {
+            bo.getTargets().stream().map(GrowBatchBo.PlotTarget::getCropId)
+                .filter(Objects::nonNull).distinct().sorted().forEach(cropInfoMapper::lockForPick);
+        }
+        var recordNos = recordFields.allocateRecordNos(bo.getTargets().size()).iterator();
         for (GrowBatchBo.PlotTarget target : bo.getTargets()) {
             FarmRecords r = new FarmRecords();
-            buildBase(r, type, target.getPlotId(), target.getCropId(), target.getPlantId(),
+            recordFields.populate(r, recordNos.next(), type, target.getPlotId(), target.getCropId(), target.getPlantId(),
                 firstFarmTeam(effFarmTeams(bo.getFarmByIds(), bo.getFarmBy())),
                 bo.getFarmDate(), bo.getProofOssIds(), bo.getRemark());
             if (isRotation) {
@@ -384,9 +399,10 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             requireDisasterLossWithinCap(t.getCropId(), t.getPlotId(), t.getPlantId(), bo.getLossRate());
         }
         int count = 0;
+        var recordNos = recordFields.allocateRecordNos(bo.getTargets().size()).iterator();
         for (DisasterBatchBo.PlotTarget t : bo.getTargets()) {
             FarmRecords r = new FarmRecords();
-            buildBase(r, "disaster", t.getPlotId(), t.getCropId(), t.getPlantId(),
+            recordFields.populate(r, recordNos.next(), "disaster", t.getPlotId(), t.getCropId(), t.getPlantId(),
                 firstFarmTeam(effFarmTeams(bo.getFarmByIds(), bo.getFarmBy())),
                 bo.getFarmDate(), bo.getProofOssIds(), bo.getRemark());
             r.setDisasterType(bo.getDisasterType());
@@ -864,13 +880,17 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
         if (!"picking".equals(bo.getPickStatus()) && !"completed".equals(bo.getPickStatus())) {
             throw new ServiceException("非法采摘状态（仅支持 picking 采摘中 / completed 采摘完成）：" + bo.getPickStatus());
         }
+        cropInfoMapper.lockForPick(bo.getCropId());
         // 定位该地块 + 作物下的采摘活动明细（本接口是「采摘活动管理」路径，只动 is_pick=1 游客活动行，
         // 不碰 is_pick=2 普通采收行——普通采收状态由 submitPick 的 pending→picking/completed CAS 独占推进）
         List<PlantDetails> details = plantDetailsMapper.selectList(
             new LambdaQueryWrapper<PlantDetails>()
                 .eq(PlantDetails::getPlotId, bo.getPlotId())
                 .eq(PlantDetails::getCropId, bo.getCropId())
-                .eq(PlantDetails::getIsPick, 1));
+                .eq(PlantDetails::getIsPick, 1)
+                .isNull(PlantDetails::getRotatedAt)
+                .orderByAsc(PlantDetails::getId)
+                .last("FOR UPDATE"));
         if (CollUtil.isEmpty(details)) {
             throw new ServiceException("该地块下无对应作物的种植明细，无法调整采摘状态");
         }
@@ -881,12 +901,12 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
         List<Long> effTeams = effFarmTeams(bo.getTeamIds(), bo.getTeamId());
         // completed 方向只动未完成行（不覆写已完成行的 end_harvestdate 历史完成日期）；
         // picking 方向对全部活动行生效（completed→picking 重开是本接口的本职功能）。
-        List<Long> targetIds = details.stream()
-            .filter(d -> !toCompleted || !"completed".equals(d.getHarvestStatus()))
-            .map(PlantDetails::getId)
+        List<PlantDetails> targets = details.stream()
+            .filter(d -> !toCompleted || !HARVEST_STATUS_COMPLETED.equals(d.getHarvestStatus()))
             .toList();
         int affected = 0;
-        if (CollUtil.isNotEmpty(targetIds)) {
+        if (!targets.isEmpty()) {
+            List<Long> targetIds = targets.stream().map(PlantDetails::getId).toList();
             // 按 select 出的行 id 集合更新，与上面的定位口径严格一致
             LambdaUpdateWrapper<PlantDetails> uw = new LambdaUpdateWrapper<PlantDetails>()
                 .in(PlantDetails::getId, targetIds)
@@ -898,7 +918,10 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             uw.setSql("begin_harvestdate = COALESCE(begin_harvestdate, {0})", bo.getAdjustDate());
             if (toCompleted) {
                 uw.set(PlantDetails::getEndHarvestdate, bo.getAdjustDate());
+                uw.setSql("average_yield = CASE WHEN plot_area > 0 THEN ROUND(actual_yield / plot_area, 3) ELSE NULL END");
             } else {
+                // 重新开始采摘活动时恢复该地块的仓库入库入口，保留原有重量及流水。
+                uw.set(PlantDetails::getActivityInFinishedAt, null);
                 // row160④：首次采摘录入（待采摘 → 采摘中）时把所选班组回写 plant_details.harvest_by，
                 // 作为「首次采摘录入班组」权威源。第二次录入（采摘中 → 采摘完成）时前端读回该班组预填并锁定，
                 // 保证同一地块二次录入班组默认第一次的且不可调整。完成态不再改写班组。
@@ -929,16 +952,16 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
             idleIntervals.recordAfterPlotWrite(bo.getPlotId(), bo.getAdjustDate(), "pick_adjust");
         }
 
-        // 写一条 harvest_activity 农事记录留痕（不录重量）；row152：farm_by 写班组首值，全集另落 t_farm_records_team。
-        Long cropPlantId = details.get(0).getPlantId();
-        FarmRecords trace = new FarmRecords();
-        buildBase(trace, "harvest_activity", bo.getPlotId(), bo.getCropId(), cropPlantId,
-            firstFarmTeam(effTeams), bo.getAdjustDate(), null,
-            "采摘状态调整为" + (toCompleted ? "采摘完成" : "采摘中"));
-        // 采摘人员（先选班组后从该班组成员中选）落 operator_user_id，与 farm_by(班组) 并存
-        trace.setOperatorUserId(bo.getOperatorUserId());
-        baseMapper.insert(trace);
-        applyFarmTeamLinks(trace.getId(), bo.getTeamIds(), bo.getTeamId());
+        for (PlantDetails detail : targets) {
+            if (detail.getBeginHarvestdate() == null) {
+                lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_START, bo.getAdjustDate(),
+                    effTeams, null, null, bo.getOperatorUserId());
+            }
+            if (toCompleted) {
+                lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_END, bo.getAdjustDate(),
+                    effTeams, null, null, bo.getOperatorUserId());
+            }
+        }
         return affected;
     }
 
@@ -949,7 +972,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
     @Override
     public DispatchSummaryVo dispatchSummary() {
         LocalDate today = LocalDate.now();
-        // 已处理：当日已处理地块去重数（COUNT(DISTINCT plot_id) GROUP BY farm_type），12 工种统一去重不特判
+        // 已处理：当日农事按地块去重，采摘活动取关联活动明细的采摘起止记录。
         Map<String, Integer> processedCount = new LinkedHashMap<>();
         for (String type : FARM_TYPES_12) {
             processedCount.put(type, 0);
@@ -961,6 +984,7 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
                 processedCount.put(type.toString(), cnt == null ? 0 : ((Number) cnt).intValue());
             }
         }
+        processedCount.put("harvest_activity", baseMapper.countTodayPickActivityPlots(today));
         // 待处理：plot_status=1 空地池（12 工种共享同一空地池）
         int idleTotal = Math.toIntExact(plotInfoMapper.selectCount(
             new LambdaQueryWrapper<PlotInfo>().eq(PlotInfo::getPlotStatus, 1)));
@@ -1028,69 +1052,8 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
     }
 
     // ============================================================
-    // 内部：装填基础字段 / 业务码 / enrich
+    // 内部：农事副作用与查询补充字段
     // ============================================================
-
-    /**
-     * 装填 5 类提交共有字段；专属字段（tillage / disaster / transplant）由调用方各自设置。
-     */
-    private void buildBase(FarmRecords r,
-                           String farmType,
-                           Long plotId,
-                           Long cropId,
-                           Long plantId,
-                           Long farmBy,
-                           LocalDate farmDate,
-                           String proofOssIds,
-                           String remark) {
-        r.setRecordNo(generateRecordNo());
-        r.setFarmType(farmType);
-        r.setPlotId(plotId);
-        r.setCropId(cropId);
-        r.setPlantId(plantId);
-        r.setFarmBy(farmBy);
-        r.setFarmDate(farmDate);
-        r.setProofOssIds(proofOssIds);
-        r.setRemark(remark);
-
-        // 冗余 plot_type
-        if (plotId != null) {
-            PlotInfo plot = plotInfoMapper.selectById(plotId);
-            if (plot != null) {
-                r.setPlotType(plot.getPlotStatus());
-            }
-        }
-        // 冗余 crop_name
-        if (cropId != null) {
-            CropInfo crop = cropInfoMapper.selectById(cropId);
-            if (crop != null) {
-                r.setCropName(crop.getCropName());
-            }
-        }
-        r.setIsWarning(2);
-    }
-
-    /**
-     * 业务码 {@code FRyyyyMMddNNNN}（NNNN 当日 4 位序号）。
-     * UNIQUE(tenant_id, record_no, del_unique) 在 DB 层兜底并发。
-     */
-    private String generateRecordNo() {
-        String tenantId = TenantHelper.getTenantId();
-        if (StringUtils.isBlank(tenantId)) {
-            tenantId = "1001";
-        }
-        String prefix = "FR" + LocalDate.now().format(DATE_NUMERIC);
-        String maxRecordNo = baseMapper.selectMaxRecordNoByPrefix(tenantId, prefix);
-        int next = 1;
-        if (StringUtils.isNotBlank(maxRecordNo) && maxRecordNo.length() == prefix.length() + 4) {
-            try {
-                next = Integer.parseInt(maxRecordNo.substring(prefix.length())) + 1;
-            } catch (NumberFormatException ignored) {
-                // 旧脏数据兜底，next=1
-            }
-        }
-        return prefix + String.format("%04d", next);
-    }
 
     /**
      * 灾害副作用：累加 plant_details.loss_yield。
@@ -1284,7 +1247,16 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
         Map<Long, List<String>> farmNamesMap = teamLinkService.farmTeamNames(recordIds);
         Map<Long, List<Long>> farmIdsMap = teamLinkService.farmTeamIds(recordIds);
 
+        Set<Long> userIds = list.stream().map(FarmRecordsVo::getCreateBy).filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        Map<Long, String> registrants = new HashMap<>();
+        if (!userIds.isEmpty()) {
+            for (Map<String, Object> user : users.selectRegistrantNickNames(userIds)) {
+                registrants.put(((Number) user.get("userId")).longValue(), (String) user.get("nickName"));
+            }
+        }
         for (FarmRecordsVo vo : list) {
+            vo.setCreateByName(registrants.get(vo.getCreateBy()));
             PlotInfo plot = plotMap.get(vo.getPlotId());
             if (plot != null) {
                 vo.setPlotName(plot.getPlotName());
@@ -1322,11 +1294,9 @@ public class FarmRecordsServiceImpl extends DjsBaseServiceImpl<FarmRecordsMapper
 
     private boolean isPlainGrowFarmType(String type) {
         // 生长阶段类剔除 rotation / transplant / disaster（独立路径）。
-        // harvest_activity = 游客采摘活动(is_pick=1)；harvest = 普通采收(is_pick=2)：
-        // 两者都由 AppletPickServiceImpl.submitPick 经 submitGrow 写一行可追溯农事记录（FIX-PLT-AD-PICK-FARMTYPE-001）。
         return "water_fertilize".equals(type) || "irrigation".equals(type) || "weed".equals(type)
             || "pest_control".equals(type) || "pruning".equals(type)
-            || "harvest_activity".equals(type) || "harvest".equals(type);
+            || "harvest_activity".equals(type);
     }
 
     /** 仅供测试 inspect。 */

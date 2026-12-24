@@ -93,6 +93,10 @@ public class CropInfoServiceImpl extends DjsBaseServiceImpl<CropInfoMapper, Crop
         if (entity == null) {
             throw new ServiceException("作物入参转换失败");
         }
+        validateNeedsTransplant(entity.getNeedsTransplant());
+        if (entity.getNeedsTransplant() == null) {
+            entity.setNeedsTransplant(0);
+        }
         // 作物图只来自「作物配置」表单手动上传；上传了则标记手动，不传留空（前端占位兜底）
         if (StrUtil.isNotBlank(entity.getImageOssId())) {
             entity.setImageSource(1);
@@ -113,6 +117,7 @@ public class CropInfoServiceImpl extends DjsBaseServiceImpl<CropInfoMapper, Crop
         if (entity == null) {
             throw new ServiceException("作物入参转换失败");
         }
+        validateNeedsTransplant(entity.getNeedsTransplant());
         // crop_code 不允许修改
         entity.setCropCode(exists.getCropCode());
         // 用户在编辑里改了图 → 标记手动（image_source=1）
@@ -133,6 +138,12 @@ public class CropInfoServiceImpl extends DjsBaseServiceImpl<CropInfoMapper, Crop
         //   long active = planMapper.selectCount(... crop_id IN(ids) AND del_flag=0) + ...
         //   if (active > 0) throw new ServiceException("plant.crop.has_business_data");
         return softDelete(ids);
+    }
+
+    private void validateNeedsTransplant(Integer value) {
+        if (value != null && value != 0 && value != 1) {
+            throw new ServiceException("是否需要移栽只能填 0 或 1");
+        }
     }
 
     protected CropInfo toEntity(CropInfoBo bo) {

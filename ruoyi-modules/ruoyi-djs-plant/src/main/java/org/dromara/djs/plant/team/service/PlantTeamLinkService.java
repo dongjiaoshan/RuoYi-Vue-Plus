@@ -61,6 +61,19 @@ public class PlantTeamLinkService {
             return;
         }
         detailsTeamMapper.physicalDeleteByDetailRole(detailId, role);
+        insertDetailTeams(detailId, role, teamIds);
+    }
+
+    /** 调用方锁定明细后，只按主键删除已有班组，避免锁住其他明细的插入区间。 */
+    public void syncLockedDetailTeams(Long detailId, String role, Collection<Long> teamIds) {
+        List<Long> oldIds = detailsTeamMapper.selectLinkIds(detailId, role);
+        if (!oldIds.isEmpty()) {
+            detailsTeamMapper.physicalDeleteByIds(oldIds);
+        }
+        insertDetailTeams(detailId, role, teamIds);
+    }
+
+    private void insertDetailTeams(Long detailId, String role, Collection<Long> teamIds) {
         for (Long teamId : dedupe(teamIds)) {
             PlantDetailsTeam link = new PlantDetailsTeam();
             link.setDetailId(detailId);
@@ -70,12 +83,22 @@ public class PlantTeamLinkService {
         }
     }
 
+    /** 撤销农事时保留班组历史。 */
+    public void retireFarmTeams(Long recordId) {
+        farmTeamMapper.softDeleteByRecordId(recordId);
+    }
+
     /** 同步某农事记录的班组全集。 */
     public void syncFarmTeams(Long recordId, Collection<Long> teamIds) {
         if (recordId == null || teamIds == null) {
             return;
         }
         farmTeamMapper.physicalDeleteByRecordId(recordId);
+        insertFarmTeams(recordId, teamIds);
+    }
+
+    /** 新建农事直接插入班组关联。 */
+    public void insertFarmTeams(Long recordId, Collection<Long> teamIds) {
         for (Long teamId : dedupe(teamIds)) {
             FarmRecordsTeam link = new FarmRecordsTeam();
             link.setRecordId(recordId);

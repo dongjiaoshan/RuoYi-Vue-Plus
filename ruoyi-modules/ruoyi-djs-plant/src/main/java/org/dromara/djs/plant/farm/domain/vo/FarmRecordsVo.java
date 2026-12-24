@@ -137,4 +137,7 @@ public class FarmRecordsVo implements Serializable {
     private Date createTime;
 
     private Long createBy;
+
+    /** 登记人昵称。 */
+    private String createByName;
 }

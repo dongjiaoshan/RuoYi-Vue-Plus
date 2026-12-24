@@ -47,25 +47,21 @@ public class StoreReturnStoreDailyVo implements Serializable {
     @ExcelProperty("退回类型")
     private String returnType;
 
-    /**
-     * 退回单位名称（仅 {@code return_type='unit'} 有值）。
-     *
-     * <p>单位退回没有门店，前端「退回门店」列展示的就是这个值 —— 由 service 回填进
-     * {@link #storeName}，导出 / 列表两处同源，免得前端各写一套判断。</p>
-     */
+    /** 退回单位字典值，作为查询键。 */
     @ExcelIgnore
     private String returnUnit;
 
-    /** 门店 ID（snowflake，Jackson 序列化为 string）。导出只要门店名，裸 ID 不进表头。单位退回为 null。 */
+    /** 门店 ID（snowflake，Jackson 序列化为 string）。 */
     @ExcelIgnore
     private Long storeId;
 
-    /**
-     * 「退回门店」列展示值：门店退回 → 门店名；单位退回 → 退回单位名（STR-RETURN-OPS-001）。
-     * StoreMapper / returnUnit 批量回填，避免 N+1。
-     */
+    /** 门店退回的门店名称。 */
     @ExcelProperty("退回门店")
     private String storeName;
+
+    /** 单位退回的单位名称。 */
+    @ExcelProperty("退回单位")
+    private String returnUnitName;
 
     /**
      * 退回状态（STR-RETURN-OPS-001，展示口径 待处理/已处理）：

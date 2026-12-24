@@ -1,6 +1,11 @@
 package org.dromara.djs.plant.plan.mapper;
 
+import com.baomidou.mybatisplus.annotation.InterceptorIgnore;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Update;
+import org.dromara.djs.plant.activity.service.IPlantActivityService.PickPlot;
+
+import java.math.BigDecimal;
 import org.apache.ibatis.annotations.Select;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
@@ -21,6 +26,98 @@ import java.util.Map;
  * @since PLT-PLAN-001
  */
 public interface PlantDetailsMapper extends BaseMapperPlus<PlantDetails, PlantDetailsVo> {
+
+    String PICK_PLOT_JOIN = """
+          FROM t_plant_plant_details d
+          JOIN t_plant_plot_info p ON p.id = d.plot_id AND p.tenant_id = d.tenant_id AND p.del_flag = '0'
+        """;
+    String PICK_PLOT_WHERE = """
+         WHERE d.tenant_id = #{tenantId} AND d.del_flag = '0' AND d.crop_id IS NOT NULL
+           AND d.is_pick = 1 AND d.plant_status = 'completed'
+           AND d.rotated_at IS NULL AND p.plot_status IN (2, 3)
+           AND COALESCE(p.plot_type, '') != 'nursery'
+        """;
+
+    String PICK_PLOT_FROM = PICK_PLOT_JOIN + PICK_PLOT_WHERE;
+    String ACTIVE_PICK_PLOT_WHERE = PICK_PLOT_WHERE + " AND d.harvest_status = 'picking' AND d.activity_in_finished_at IS NULL ";
+    String ACTIVE_PICK_PLOT_FROM = PICK_PLOT_JOIN + ACTIVE_PICK_PLOT_WHERE;
+    // 历史数据可能未回填退茬时间；已被后续种植占用的完成茬次不重新出现在入库待处理列表。
+    String CURRENT_FINISHED_ACTIVITY = """
+        (d.harvest_status = 'completed' AND NOT EXISTS (
+            SELECT 1 FROM t_plant_plant_details newer
+             WHERE newer.tenant_id = d.tenant_id AND newer.del_flag = '0' AND newer.plot_id = d.plot_id
+               AND newer.begin_actualdate > d.begin_actualdate
+        ))
+        """;
+    String PENDING_ACTIVITY_IN_WHERE = PICK_PLOT_WHERE
+        + " AND (d.harvest_status = 'picking' OR " + CURRENT_FINISHED_ACTIVITY + ")"
+        + " AND d.activity_in_finished_at IS NULL ";
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+        SELECT d.id, d.crop_id, d.harvest_status, d.activity_in_finished_at
+        """ + PICK_PLOT_FROM + " AND d.id = #{detailId} AND (d.harvest_status = 'picking' OR "
+        + CURRENT_FINISHED_ACTIVITY + ") FOR UPDATE OF d")
+    PlantDetails selectActivityIntakePlotForUpdate(@Param("tenantId") String tenantId, @Param("detailId") Long detailId);
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Update("""
+        UPDATE t_plant_plant_details
+           SET activity_in_finished_at = NOW(), update_time = NOW(), update_by = #{userId}
+         WHERE tenant_id = #{tenantId} AND id = #{detailId} AND del_flag = '0'
+           AND is_pick = 1 AND harvest_status = 'completed' AND rotated_at IS NULL
+           AND activity_in_finished_at IS NULL
+        """)
+    int finishActivityIntake(@Param("tenantId") String tenantId, @Param("detailId") Long detailId, @Param("userId") Long userId);
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+        <script>
+        SELECT d.id AS detailId, d.plot_id AS plotId, p.plot_code AS plotCode
+        """ + ACTIVE_PICK_PLOT_FROM + """
+           AND d.crop_id = #{cropId}
+         ORDER BY d.id ASC
+         <if test="lock">FOR UPDATE</if>
+        </script>
+        """)
+    List<PickPlot> selectActivePickPlots(@Param("tenantId") String tenantId, @Param("cropId") Long cropId,
+                                         @Param("lock") boolean lock);
+
+    /** 完采地块的采摘窗口须与本批仍在采摘的窗口相交，沿用活动切换时的批次起始口径。 */
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+        SELECT t.id
+        """ + PICK_PLOT_JOIN + """
+          LEFT JOIN t_plant_details_team dt ON dt.detail_id = d.id AND dt.tenant_id = d.tenant_id
+                 AND dt.del_flag = '0' AND dt.role = 'harvest'
+          JOIN t_plant_work_team t ON t.id = COALESCE(dt.team_id, d.harvest_by) AND t.tenant_id = d.tenant_id
+                 AND t.del_flag = '0' AND t.team_status = 1
+        """ + PICK_PLOT_WHERE + """
+           AND d.crop_id = #{cropId}
+           AND (d.harvest_status = 'picking' OR (
+                d.harvest_status = 'completed'
+                AND COALESCE(d.end_harvestdate, d.begin_harvestdate) >= COALESCE((
+                    SELECT MIN(CASE WHEN d.begin_harvestdate >= '1000-01-01' THEN d.begin_harvestdate END)
+        """ + ACTIVE_PICK_PLOT_FROM + """
+                       AND d.crop_id = #{cropId}
+                ), #{activityDate})
+           ))
+         ORDER BY d.id, t.id
+         FOR UPDATE
+        """)
+    List<Long> selectPickBatchHarvestTeamsForUpdate(@Param("tenantId") String tenantId, @Param("cropId") Long cropId,
+                                                   @Param("activityDate") LocalDate activityDate);
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Update("""
+        UPDATE t_plant_plant_details
+           SET actual_yield = COALESCE(actual_yield, 0) + #{kg}, update_time = NOW(), update_by = #{userId}
+         WHERE tenant_id = #{tenantId} AND id = #{detailId} AND del_flag = '0'
+           AND COALESCE(actual_yield, 0) + #{kg} <= 999999999.999
+        """)
+    int addActivityYield(@Param("tenantId") String tenantId, @Param("detailId") Long detailId,
+                         @Param("kg") BigDecimal kg, @Param("userId") Long userId);
+
 
     /**
      * 当月播种任务「明细级」列表（FIX-PLANT-SEED-001，mp 作物种植详情页逐块开工用）。
@@ -51,6 +148,8 @@ public interface PlantDetailsMapper extends BaseMapperPlus<PlantDetails, PlantDe
             z.zone_name     AS zoneName,
             d.crop_id       AS cropId,
             c.crop_name     AS cropName,
+            COALESCE(c.needs_transplant, 0) AS needsTransplant,
+            pl.plot_type    AS plotType,
             COALESCE(NULLIF(SUBSTRING_INDEX(c.crop_image_url, ',', 1), ''), c.image_oss_id) AS cropImg,
             d.plot_area     AS area,
             d.plant_month   AS plantMonth,

@@ -101,6 +101,7 @@ public class PlotSnapshotService {
         private boolean inField;
         private boolean picking;
         private boolean pendingRotation;
+        private boolean pendingHarvestProcessing;
         private boolean overdue;
 
         private PlotState(CurrentPlotRow plot) {
@@ -111,6 +112,7 @@ public class PlotSnapshotService {
             String harvestStatus = round.harvestStatus();
             if ("completed".equals(harvestStatus)) {
                 pendingRotation = true;
+                pendingHarvestProcessing |= round.pendingHarvestProcessing();
             }
             if ("pending".equals(harvestStatus) || "picking".equals(harvestStatus)) {
                 inField = true;
@@ -130,7 +132,7 @@ public class PlotSnapshotService {
 
         private CapturedPlot toSnapshot() {
             return new CapturedPlot(IdWorker.getId(), plot.plotId(), plot.zoneId(), plot.area(), plot.plotStatus() == 1,
-                inField, pendingRotation, overdue, jsonIds(cropIds), picking, jsonIds(pickingCropIds));
+                inField, pendingRotation, overdue, jsonIds(cropIds), picking, jsonIds(pickingCropIds), pendingHarvestProcessing);
         }
 
         private static String jsonIds(Set<Long> ids) {

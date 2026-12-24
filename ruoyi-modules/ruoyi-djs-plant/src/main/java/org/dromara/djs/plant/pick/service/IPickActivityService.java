@@ -5,6 +5,9 @@ import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.djs.plant.pick.domain.query.PickActivityQuery;
 import org.dromara.djs.plant.pick.domain.vo.PickActivityVo;
 
+import org.dromara.djs.plant.pick.domain.vo.PickActivityDetailVo;
+
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -22,4 +25,8 @@ public interface IPickActivityService {
 
     /** 全量查询（导出用）。 */
     List<PickActivityVo> queryList(PickActivityQuery query);
+
+    TableDataInfo<PickActivityDetailVo> queryDetailPage(Long cropId, LocalDate activityDate, PageQuery pageQuery);
+
+    List<PickActivityDetailVo> queryDetails(Long cropId, LocalDate activityDate);
 }

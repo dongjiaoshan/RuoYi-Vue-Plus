@@ -40,12 +40,15 @@ import org.dromara.djs.warehouse.stock.service.ILocationStockService;
 import org.dromara.djs.warehouse.tare.domain.ScaleReading;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 
 /** 工作台只编排现有记账服务。整猪锁、回执唯一键和库存原子扣减共同保护一次操作。 */
@@ -70,12 +73,41 @@ public class InoutWorkbenchService {
 
     public List<BarPendingVo> burnPigs() { return burnService.queryPendingBars(); }
     public List<BurnProductTypeVo> burnProducts(Long barInfoId) { return burnService.queryProductTypes(barInfoId); }
-    public List<CutProductTypeVo> cutProducts() { return cutService.queryCutProductTypes(); }
+    public List<CutProductTypeVo> cutProducts() {
+        List<CutProductTypeVo> products = cutService.queryCutProductTypes();
+        if (products.isEmpty()) {
+            return products;
+        }
+        Map<Long, CutMaterialDemandWeightVo> demands = new HashMap<>();
+        workbenchMapper.selectTodayCutMaterialDemandWeights(LocalDate.now(ZoneId.of("Asia/Shanghai")), null)
+            .forEach(demand -> demands.put(demand.materialProductId(), demand));
+        products.forEach(product -> {
+            CutMaterialDemandWeightVo demand = demands.get(product.getProductId());
+            product.setHasTodayDemand(demand != null);
+            product.setTodayRemainingDemandWeight(demand == null ? BigDecimal.ZERO : demand.remainingWeight());
+            product.setHasNonDirectTodayDemand(demand != null && demand.hasNonDirectDemand());
+        });
+        return products;
+    }
     public List<CutStoreDemandVo> cutStoreDemands(Long materialProductId) {
-        if (materialProductId == null || cutProducts().stream().noneMatch(p -> Objects.equals(p.getProductId(), materialProductId))) {
+        requireCutDemandMaterial(materialProductId);
+        return workbenchMapper.selectCutStoreDemands(materialProductId, LocalDate.now(ZoneId.of("Asia/Shanghai")), false);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public CutStoreDemandViewVo cutStoreDemandView(Long materialProductId) {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        requireCutDemandMaterial(materialProductId);
+        CutMaterialDemandWeightVo summary = workbenchMapper.selectTodayCutMaterialDemandWeights(today, materialProductId)
+            .stream().findFirst().orElse(null);
+        return new CutStoreDemandViewVo(summary != null, summary == null ? BigDecimal.ZERO : summary.remainingWeight(),
+            summary != null && summary.hasNonDirectDemand(), workbenchMapper.selectCutStoreDemands(materialProductId, today, true));
+    }
+
+    private void requireCutDemandMaterial(Long materialProductId) {
+        if (materialProductId == null || cutService.queryCutProductTypes().stream().noneMatch(p -> Objects.equals(p.getProductId(), materialProductId))) {
             throw new ServiceException("请选择有效的分割原材料");
         }
-        return workbenchMapper.selectCutStoreDemands(materialProductId, java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")));
     }
     public List<StoreDemandCopiesVo> shipStores(Long productId) { return productionService.listWhiteBarStoreDemandCopies(productId); }
 
@@ -187,7 +219,7 @@ public class InoutWorkbenchService {
         requireBar(barId);
         receipt = flowMapper.selectRequestReceipt(key);
         if (receipt != null) { return replayCut(receipt, hash, bo.getCutRecordId()); }
-        CutProductTypeVo product = cutProducts().stream().filter(p -> Objects.equals(p.getProductId(), bo.getProductId()))
+        CutProductTypeVo product = cutService.queryCutProductTypes().stream().filter(p -> Objects.equals(p.getProductId(), bo.getProductId()))
             .findFirst().orElseThrow(() -> new ServiceException("请选择有效的分割产品"));
         validateOutDest(bo.getDestination(), bo.getOutDest());
         CutStoreDemandVo demand = null;

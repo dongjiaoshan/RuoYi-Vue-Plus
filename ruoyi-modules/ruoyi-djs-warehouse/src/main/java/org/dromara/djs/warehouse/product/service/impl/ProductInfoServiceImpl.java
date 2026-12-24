@@ -56,6 +56,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -85,9 +86,10 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
     private static final int PRODUCT_TYPE_SELF = 1;
     private static final int PRODUCT_TYPE_PURCHASE = 2;
     /** 产品属性 {@code djs_product_attr}：2 = 原材料。 */
+    private static final int PRODUCT_ATTR_FINISHED = 1;
     private static final int PRODUCT_ATTR_RAW = 2;
     /** 归属类型：果蔬产品（外购追溯码配置只开给果蔬类，V7 row100）。 */
-    private static final String BELONG_TYPE_VEGETABLE = "vegetable";
+    private static final Set<String> OUTSOURCE_TRACE_BELONG_TYPES = Set.of("vegetable", "dry_good");
 
     /** 出入库方向（stock_flow.inout_type CHAR(3)）。 */
     private static final String INOUT_IN = "IN";
@@ -145,6 +147,14 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
         fillStoreLocationNames(list);
         fillSupplierNames(list);
         fillDisplayNames(list, query);
+        for (ProductInfoVo product : list) {
+            String label = "-";
+            if (!Integer.valueOf(PRODUCT_TYPE_PURCHASE).equals(product.getProductType())
+                && Integer.valueOf(PRODUCT_ATTR_FINISHED).equals(product.getProductAttr())) {
+                label = Integer.valueOf(1).equals(product.getAllowStoreOrder()) ? "是" : "否";
+            }
+            product.setAllowStoreOrderLabel(label);
+        }
         return list;
     }
 
@@ -332,16 +342,20 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
     // ---------- 内部辅助 ----------
 
     /**
-     * 能否配「外购追溯码配置」（V7 row100）：自产 + 支持外购=是 + 类别=果蔬产品。
+     * 能否配「外购追溯码配置」：自产 + 支持外购=是 + 类别为果蔬或干货。
      */
     private static boolean isOutsourceTraceEligible(Integer productType, Integer isBuyOut, String belongType) {
         return Integer.valueOf(PRODUCT_TYPE_SELF).equals(productType)
             && Integer.valueOf(1).equals(isBuyOut)
-            && BELONG_TYPE_VEGETABLE.equals(belongType);
+            && supportsOutsourceTrace(belongType);
+    }
+
+    private static boolean supportsOutsourceTrace(String belongType) {
+        return belongType != null && OUTSOURCE_TRACE_BELONG_TYPES.contains(belongType);
     }
 
     /**
-     * 校验追溯关联的原材料：每个都得是存在且未删的果蔬原材料（自产、原材料、果蔬）。
+     * 校验追溯关联的原材料：每个都得是存在且未删的自产果蔬或干货原材料。
      *
      * @return 去重后的 ID 列表；入参为 {@code null}（本次不改配置）返回 {@code null}
      */
@@ -356,10 +370,10 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
         long valid = baseMapper.selectByIds(distinct).stream()
             .filter(p -> Integer.valueOf(PRODUCT_TYPE_SELF).equals(p.getProductType())
                 && Integer.valueOf(PRODUCT_ATTR_RAW).equals(p.getProductAttr())
-                && BELONG_TYPE_VEGETABLE.equals(p.getBelongType()))
+                && supportsOutsourceTrace(p.getBelongType()))
             .count();
         if (valid != distinct.size()) {
-            throw new ServiceException("外购追溯码配置只能选择果蔬类原材料产品，请刷新后重新选择", 400);
+            throw new ServiceException("外购追溯码配置只能选择果蔬或干货类原材料产品，请刷新后重新选择", 400);
         }
         return distinct;
     }
@@ -488,6 +502,9 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
         if (entity.getIsBuyOut() == null) {
             entity.setIsBuyOut(0);
         }
+        if (entity.getAllowStoreOrder() == null) {
+            entity.setAllowStoreOrder(1);
+        }
         if (entity.getIsMaterialSold() == null) {
             entity.setIsMaterialSold(0);
         }
@@ -521,6 +538,15 @@ public class ProductInfoServiceImpl extends DjsBaseServiceImpl<ProductInfoMapper
             .eq(query.getIsBuyOut() != null, ProductInfo::getIsBuyOut, query.getIsBuyOut())
             // 产品属性（打包目标成品 product_attr=1 / 原材料=2，取数逻辑 doc#13）
             .eq(query.getProductAttr() != null, ProductInfo::getProductAttr, query.getProductAttr())
+            .and(query.getAllowStoreOrder() != null, w -> w
+                .nested(finished -> finished.eq(ProductInfo::getProductAttr, PRODUCT_ATTR_FINISHED)
+                    .eq(ProductInfo::getAllowStoreOrder, query.getAllowStoreOrder()))
+                .or().ne(ProductInfo::getProductAttr, PRODUCT_ATTR_FINISHED)
+                .or().isNull(ProductInfo::getProductAttr))
+            .and(Boolean.TRUE.equals(query.getForStoreOrder()), w -> w
+                .ne(ProductInfo::getProductAttr, PRODUCT_ATTR_FINISHED)
+                .or().isNull(ProductInfo::getProductAttr)
+                .or().eq(ProductInfo::getAllowStoreOrder, 1))
             // 关联原材料（自引用 FK → product_info.id 雪花 id）
             .eq(query.getProductMaterial() != null, ProductInfo::getProductMaterial, query.getProductMaterial())
             // 关联原材料集合（findings 步12：果蔬打包按「本次领用原料产品 ID」反查命中成品）

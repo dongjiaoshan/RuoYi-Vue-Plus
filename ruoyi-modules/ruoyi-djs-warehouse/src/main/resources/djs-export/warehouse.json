@@ -43,7 +43,7 @@
    "num": null,
    "den": null,
    "factor": null,
-   "caliber": "日末所有已接收未处理完的猪（含昨天及更早接收的）"
+   "caliber": "日末所有已接收未处理完的猪（含昨天及更早接收的），即「猪只入库管理」里接收时间 ≤ 当天的待处理猪只"
   },
   {
    "name": "屠宰数据完成率",
@@ -87,7 +87,7 @@
    "num": null,
    "den": null,
    "factor": null,
-   "caliber": "当日分割领用白条扇数（整只 2 扇、半扇 1 扇）"
+   "caliber": "操作时间为当天的分割白条扇数（整只 2 扇、半扇 1 扇）。操作时间即「白条分割出库管理」卡片上的操作时间（领用时间）"
   },
   {
    "name": "分割总重",
@@ -98,7 +98,7 @@
    "num": null,
    "den": null,
    "factor": null,
-   "caliber": "当日分割领用白条重量（投入量），按领用日"
+   "caliber": "操作时间为当天的分割白条重量。操作时间即「白条分割出库管理」卡片上的操作时间（领用时间）"
   },
   {
    "name": "分割品总重",
@@ -109,7 +109,7 @@
    "num": null,
    "den": null,
    "factor": null,
-   "caliber": "分割产出重量归到对应白条的领用日"
+   "caliber": "分割产出重量，归到对应白条操作时间那天，不管哪天录的产出。操作时间即「白条分割出库管理」卡片上的操作时间（领用时间）"
   },
   {
    "name": "分割损耗重",
@@ -120,7 +120,7 @@
    "num": null,
    "den": null,
    "factor": null,
-   "caliber": "分割损耗归到白条领用出库当天（G 列）"
+   "caliber": "分割损耗重量，归到对应白条操作时间那天；白条点「分割完成」时才产生。操作时间即「白条分割出库管理」卡片上的操作时间（领用时间）"
   },
   {
    "name": "分割率",
@@ -326,10 +326,10 @@
    "row": 32,
    "granularity": "MONTH",
    "field": "barYieldRate",
-   "num": "sumDailyBarYieldRate",
-   "den": "positiveBarYieldDays",
-   "factor": 1,
-   "caliber": "与小程序一致：当月出品率大于 0 的各日白条出品率之和 ÷ 正值日数（G 列）；后台月表同此"
+   "num": "barYieldNumerWeight",
+   "den": "barYieldBaseWeight",
+   "factor": 100,
+   "caliber": "当月接收白条总重之和 ÷ 同批猪只出栏总重之和 × 100%；按接收日归月，缺出栏重的日子整日不计，只算到昨天（D-0252）"
   },
   {
    "name": "分割白条数",
@@ -351,7 +351,7 @@
    "num": null,
    "den": null,
    "factor": null,
-   "caliber": "当月各日分割领用重量之和（退领/更正冲销）"
+   "caliber": "操作时间为当月的分割白条重量。操作时间即「白条分割出库管理」卡片上的操作时间（领用时间）"
   },
   {
    "name": "分割品总重",
@@ -362,7 +362,7 @@
    "num": null,
    "den": null,
    "factor": null,
-   "caliber": "当月各日分割品重量之和（与第 12 行一致，按对应白条领用日归月）"
+   "caliber": "分割产出重量，归到对应白条操作时间所在月。操作时间即「白条分割出库管理」卡片上的操作时间（领用时间）"
   },
   {
    "name": "分割率",
@@ -640,6 +640,72 @@
    "caliber": "按当日计算，与月度第 38 行同一算法、区间取当天（D-0238）；当天没有这类业务时为空，比率不要跨日平均，月值请按月导出。月度口径：损耗重量 ÷ (领用 − 退回)：领用 100、退 10、打包用 80 → 10 ÷ 90 = 11.11%"
   },
   {
+   "name": "待接收猪只数量",
+   "unit": "头",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.pendingReceive",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "当天收工时已出栏（出栏日 ≤ 当天）但还没接收的猪（D-0245）"
+  },
+  {
+   "name": "超期未分割扇数",
+   "unit": "扇",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.overdueUncutSides",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "入库日早于当天，到当天收工时还没有操作时间的白条扇数；已发门店或其他出库的不算，当天刚入库的不算（D-0245）"
+  },
+  {
+   "name": "月末待处理完成头数",
+   "unit": "头",
+   "row": null,
+   "granularity": "MONTH",
+   "field": "x.pendingFinish",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "月末收工时接收日 ≤ 月末、还没点处理完成的猪，同日表燎毛间数据待完成头数；本月取昨天（D-0245）"
+  },
+  {
+   "name": "月末待接收猪只数量",
+   "unit": "头",
+   "row": null,
+   "granularity": "MONTH",
+   "field": "x.pendingReceive",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "月末收工时已出栏但还没接收的猪；本月取昨天（D-0245）"
+  },
+  {
+   "name": "分割损耗量",
+   "unit": "kg",
+   "row": null,
+   "granularity": "MONTH",
+   "field": "cutLoss",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "当月操作（领用）的白条半扇产生的分割损耗之和，归到操作时间所在月（D-0245）"
+  },
+  {
+   "name": "月超期未分割扇数",
+   "unit": "扇",
+   "row": null,
+   "granularity": "MONTH",
+   "field": "x.overdueUncutSides",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "入库日早于月末那天，到月末收工时还没有操作时间的白条扇数；本月取昨天（D-0245）"
+  },
+  {
    "name": "白条需求扇数",
    "unit": "扇",
    "row": null,
@@ -693,6 +759,17 @@
    "den": null,
    "factor": null,
    "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中出现的果蔬产品去重数（含 kg 单）；月、年按期内去重（D-0236）"
+  },
+  {
+   "name": "果蔬产品原材料品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.vegDemandMaterialCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中的果蔬产品对应的原材料去重数，如有机松花菜 400g、800g 都是松花菜，算 1 种（D-0245）；月、年按期内去重"
   },
   {
    "name": "生产产品品类数",
@@ -783,6 +860,17 @@
    "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中出现的果蔬产品去重数（含 kg 单）；月、年按期内去重（D-0236）"
   },
   {
+   "name": "果蔬产品原材料品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "MONTH",
+   "field": "x.vegDemandMaterialCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中的果蔬产品对应的原材料去重数，如有机松花菜 400g、800g 都是松花菜，算 1 种（D-0245）；月、年按期内去重"
+  },
+  {
    "name": "生产产品品类数",
    "unit": "种",
    "row": null,
@@ -869,6 +957,17 @@
    "den": null,
    "factor": null,
    "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中出现的果蔬产品去重数（含 kg 单）；月、年按期内去重（D-0236）"
+  },
+  {
+   "name": "果蔬产品原材料品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "YEAR",
+   "field": "x.vegDemandMaterialCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中的果蔬产品对应的原材料去重数，如有机松花菜 400g、800g 都是松花菜，算 1 种（D-0245）；月、年按期内去重"
   },
   {
    "name": "生产产品品类数",

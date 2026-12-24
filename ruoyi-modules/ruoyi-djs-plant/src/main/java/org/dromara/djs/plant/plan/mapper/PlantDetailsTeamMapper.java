@@ -34,6 +34,13 @@ public interface PlantDetailsTeamMapper extends BaseMapperPlus<PlantDetailsTeam,
         "</script>")
     List<Map<String, Object>> selectTeamNamesByDetailIds(@Param("detailIds") Collection<Long> detailIds);
 
+    @Select("SELECT id FROM t_plant_details_team WHERE detail_id = #{detailId} AND role = #{role}")
+    List<Long> selectLinkIds(@Param("detailId") Long detailId, @Param("role") String role);
+
+    @Delete("<script>DELETE FROM t_plant_details_team WHERE id IN "
+        + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach></script>")
+    int physicalDeleteByIds(@Param("ids") List<Long> ids);
+
     /**
      * 物理删除某明细某角色的全部旧班组关联（sync 先删后插，避免逻辑删累积撞 UNIQUE）。
      *

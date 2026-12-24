@@ -31,6 +31,9 @@ public class PlantFinishBo {
     @NotNull(message = "请选择种植完成日期")
     private LocalDate endActualdate;
 
+    /** 需要移栽的作物在非育苗地块完工时填写。 */
+    private LocalDate sowDate;
+
     /** 种植班组 id（{@code t_plant_work_team.id}，回写 plant_by；过渡兼容单值 = 多选第一个）。 */
     @NotNull(message = "请选择种植班组")
     private Long plantBy;

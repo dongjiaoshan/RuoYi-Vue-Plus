@@ -6,8 +6,7 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.djs.common.image.service.ImageUrlResolver;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
-import org.dromara.djs.plant.farm.domain.bo.GrowRecordBo;
-import org.dromara.djs.plant.farm.service.IFarmRecordsService;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.pick.domain.bo.PickSubmitBo;
 import org.dromara.djs.plant.pick.event.PlantPickedEvent;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
@@ -33,6 +32,7 @@ import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -40,6 +40,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -78,7 +79,7 @@ class AppletPickServiceImplTest {
     @Mock
     private PlantWorkPeopleMapper peopleMapper;
     @Mock
-    private IFarmRecordsService farmRecordsService;
+    private FarmLifecycleRecordService lifecycleRecords;
     @Mock
     private org.dromara.djs.plant.farm.mapper.FarmRecordsMapper farmRecordsMapper;
     @Mock
@@ -87,10 +88,6 @@ class AppletPickServiceImplTest {
     private ImageUrlResolver imageUrlResolver;
     @Mock
     private org.dromara.djs.plant.team.service.PlantTeamLinkService teamLinkService;
-    /** row260：已采产量并入未结算销售量后新增的依赖（本类用例不涉未结算流水，默认返空 list）。 */
-    @Mock
-    private org.dromara.djs.plant.activity.mapper.PlantActivityMapper activityMapper;
-
     private AppletPickServiceImpl service;
 
     @BeforeAll
@@ -105,7 +102,7 @@ class AppletPickServiceImplTest {
     void setUp() {
         // farmRecordsMapper（row267 预计产量扣灾害用）：默认返空 → 无灾害记录，预计产量保持原值
         service = new AppletPickServiceImpl(detailsMapper, planMapper, plotMapper, cropMapper, teamMapper, peopleMapper,
-            farmRecordsService, farmRecordsMapper, eventPublisher, imageUrlResolver, teamLinkService, activityMapper, idleIntervals);
+            lifecycleRecords, farmRecordsMapper, eventPublisher, imageUrlResolver, teamLinkService, idleIntervals);
     }
 
     private PlantDetails detailFixture() {
@@ -125,7 +122,7 @@ class AppletPickServiceImplTest {
     @DisplayName("采收提交 happy(finish=false)：begin 回填 + pending→picking + 不动 is_pick + 无重量 + INSERT 农事")
     void submitPick_continue_happy() {
         PlantDetails d = detailFixture();
-        when(detailsMapper.selectById(100L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
         // SM-4：pending→picking 乐观 UPDATE 成功（affected=1 = 本次赢得首次激活）
         when(detailsMapper.update(isNull(), any())).thenReturn(1);
 
@@ -154,23 +151,17 @@ class AppletPickServiceImplTest {
         assertThat(saved.getEndActualdate()).isNull();
         assertThat(saved.getIsPick()).isEqualTo(2);   // 决策①：不动 is_pick
 
-        ArgumentCaptor<GrowRecordBo> grow = ArgumentCaptor.forClass(GrowRecordBo.class);
-        verify(farmRecordsService).submitGrow(grow.capture());
-        // is_pick=2 普通采收 → farm_type='harvest'（采收）；is_pick=1 才是 harvest_activity（FIX-PLT-AD-PICK-FARMTYPE-001）
-        assertThat(grow.getValue().getFarmType()).isEqualTo("harvest");
-        // 采收按班组记录 → farm_by 落采收班组；operator_user_id 留空
-        assertThat(grow.getValue().getFarmBy()).isEqualTo(55L);
-        assertThat(grow.getValue().getOperatorUserId()).isNull();
+        verify(lifecycleRecords).record(d, "harvest_start", bo.getHarvestDate(), List.of(55L), null, null);
     }
 
     @Test
-    @DisplayName("二次采收：begin 已存在不覆盖，采收流程不动 actual_yield")
-    void submitPick_continue_keeps_begin() {
+    @DisplayName("采摘中提交完成：保留开采时间与累计重量，只写采摘完成")
+    void submitPick_finish_keeps_begin() {
         PlantDetails d = detailFixture();
         d.setActualYield(new BigDecimal("30"));
         d.setHarvestStatus("picking");
         d.setBeginHarvestdate(LocalDate.of(2026, 5, 30));
-        when(detailsMapper.selectById(100L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
         // SM-4：行已 picking，pending→target 乐观 UPDATE 命不中（affected=0，非首次激活）
         when(detailsMapper.update(isNull(), any())).thenReturn(0);
 
@@ -178,6 +169,7 @@ class AppletPickServiceImplTest {
         bo.setDetailId(100L);
         bo.setHarvestDate(LocalDate.of(2026, 6, 1));
 
+        bo.setFinish(true);
         service.submitPick(bo);
 
         ArgumentCaptor<PlantDetails> cap = ArgumentCaptor.forClass(PlantDetails.class);
@@ -186,6 +178,7 @@ class AppletPickServiceImplTest {
         assertThat(cap.getValue().getActualYield()).isEqualByComparingTo("30");
         // begin 已存在不覆盖
         assertThat(cap.getValue().getBeginHarvestdate()).isEqualTo(LocalDate.of(2026, 5, 30));
+        verify(lifecycleRecords).record(d, "harvest_end", bo.getHarvestDate(), List.of(), null, null);
     }
 
     @Test
@@ -193,7 +186,7 @@ class AppletPickServiceImplTest {
     void submitPick_finish() {
         PlantDetails d = detailFixture();
         d.setActualYield(new BigDecimal("100"));   // 已由采摘活动管理累加
-        when(detailsMapper.selectById(100L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
         // SM-4：pending→completed（未开始直接完成）乐观 UPDATE 成功（affected=1 = 本次赢得首次激活）
         when(detailsMapper.update(isNull(), any())).thenReturn(1);
 
@@ -213,12 +206,15 @@ class AppletPickServiceImplTest {
         assertThat(saved.getEndHarvestdate()).isEqualTo(LocalDate.of(2026, 6, 1));
         // 100 / 10.00 = 10.000
         assertThat(saved.getAverageYield()).isEqualByComparingTo("10.000");
+        var writes = org.mockito.Mockito.inOrder(lifecycleRecords);
+        writes.verify(lifecycleRecords).record(d, "harvest_start", bo.getHarvestDate(), List.of(), null, null);
+        writes.verify(lifecycleRecords).record(d, "harvest_end", bo.getHarvestDate(), List.of(), null, null);
     }
 
     @Test
     @DisplayName("明细不存在 → ServiceException，不 INSERT 农事")
     void submitPick_detail_not_found() {
-        when(detailsMapper.selectById(999L)).thenReturn(null);
+        when(detailsMapper.selectOne(any())).thenReturn(null);
         PickSubmitBo bo = new PickSubmitBo();
         bo.setDetailId(999L);
         bo.setHarvestDate(LocalDate.now());
@@ -226,14 +222,14 @@ class AppletPickServiceImplTest {
         assertThatThrownBy(() -> service.submitPick(bo))
             .isInstanceOf(ServiceException.class)
             .hasMessageContaining("采摘明细不存在");
-        verify(farmRecordsService, never()).submitGrow(any());
+        verifyNoInteractions(lifecycleRecords);
     }
 
     @Test
     @DisplayName("采收提交传 teamId → farm_by 落采收班组，operator_user_id 留空（采收按班组记录）")
     void submitPick_team_to_farmBy() {
         PlantDetails d = detailFixture();   // harvestBy=40
-        when(detailsMapper.selectById(100L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
         // SM-4：pending→picking 乐观 UPDATE 成功
         when(detailsMapper.update(isNull(), any())).thenReturn(1);
 
@@ -244,11 +240,7 @@ class AppletPickServiceImplTest {
 
         service.submitPick(bo);
 
-        ArgumentCaptor<GrowRecordBo> grow = ArgumentCaptor.forClass(GrowRecordBo.class);
-        verify(farmRecordsService).submitGrow(grow.capture());
-        // 采收按班组记录：所选采收班组落 farm_by；operator_user_id 留空
-        assertThat(grow.getValue().getFarmBy()).isEqualTo(88L);
-        assertThat(grow.getValue().getOperatorUserId()).isNull();
+        verify(lifecycleRecords).record(d, "harvest_start", bo.getHarvestDate(), List.of(88L), null, null);
     }
 
     // ============================================================
@@ -259,7 +251,7 @@ class AppletPickServiceImplTest {
     @DisplayName("CROSS-FLOW-002 finish=true 且旧态非 completed → 发布 PlantPickedEvent 1 次")
     void submitPick_finish_publishesEvent() {
         PlantDetails d = detailFixture();   // harvestStatus=pending
-        when(detailsMapper.selectById(100L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
         // SM-4：pending→completed 乐观 UPDATE 成功（affected=1 = 本次赢得首次激活）→ 发事件
         when(detailsMapper.update(isNull(), any())).thenReturn(1);
 
@@ -274,12 +266,12 @@ class AppletPickServiceImplTest {
     }
 
     @Test
-    @DisplayName("CROSS-FLOW-002 已活跃(picking)再采收 finish=false → 不重复发布事件（逐次采收不产生重复待办）")
+    @DisplayName("采摘中再次开始被拒绝且不写农事、不发布事件")
     void submitPick_continue_doesNotPublishEvent() {
         PlantDetails d = detailFixture();
         // 已处于采摘中：开始采摘时已发过事件，继续采收 pending→target 乐观 UPDATE 命不中（affected=0）不重发
         d.setHarvestStatus("picking");
-        when(detailsMapper.selectById(100L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
         when(detailsMapper.update(isNull(), any())).thenReturn(0);
 
         PickSubmitBo bo = new PickSubmitBo();
@@ -287,18 +279,19 @@ class AppletPickServiceImplTest {
         bo.setHarvestDate(LocalDate.of(2026, 6, 1));
         bo.setFinish(false);
 
-        service.submitPick(bo);
+        assertThatThrownBy(() -> service.submitPick(bo)).hasMessageContaining("已开始采摘");
+        verifyNoInteractions(lifecycleRecords);
 
         verify(eventPublisher, never()).publishEvent(any());
     }
 
     @Test
-    @DisplayName("CROSS-FLOW-002 finish=true 但旧态已 completed（重复点完成）→ 不发布事件（幂等）")
+    @DisplayName("已完成采摘不能再次提交")
     void submitPick_alreadyCompleted_doesNotPublishEvent() {
         PlantDetails d = detailFixture();
         d.setHarvestStatus("completed");   // 重复点完成，旧态已 completed
         d.setActualYield(new BigDecimal("80"));
-        when(detailsMapper.selectById(100L)).thenReturn(d);
+        when(detailsMapper.selectOne(any())).thenReturn(d);
         // 行已 completed，pending→target 乐观 UPDATE 命不中（affected=0）→ 幂等不发事件
         when(detailsMapper.update(isNull(), any())).thenReturn(0);
 
@@ -307,8 +300,49 @@ class AppletPickServiceImplTest {
         bo.setHarvestDate(LocalDate.of(2026, 6, 1));
         bo.setFinish(true);
 
-        service.submitPick(bo);
+        assertThatThrownBy(() -> service.submitPick(bo)).hasMessageContaining("已完成采摘");
+        verifyNoInteractions(lifecycleRecords);
 
         verify(eventPublisher, never()).publishEvent(any());
     }
+
+    @Test
+    void submitPickActivityDirectCompletionRecordsBothEvents() {
+        PlantDetails detail = detailFixture();
+        detail.setIsPick(1);
+        when(detailsMapper.selectOne(any())).thenReturn(detail);
+        when(detailsMapper.update(isNull(), any())).thenReturn(1);
+        PickSubmitBo bo = new PickSubmitBo();
+        bo.setDetailId(100L);
+        bo.setFinish(true);
+        bo.setHarvestDate(LocalDate.of(2026, 6, 1));
+        bo.setTeamIds(List.of(8L, 9L));
+        bo.setRemark("活动");
+        service.submitPick(bo);
+        var writes = org.mockito.Mockito.inOrder(lifecycleRecords);
+        writes.verify(lifecycleRecords).record(detail, "harvest_start", bo.getHarvestDate(), List.of(8L, 9L), null, null);
+        writes.verify(lifecycleRecords).record(detail, "harvest_end", bo.getHarvestDate(), List.of(8L, 9L), null, "活动");
+        org.mockito.Mockito.verifyNoMoreInteractions(lifecycleRecords);
+    }
+    @Test
+    void submitPickActivityDoesNotDuplicateStartOrCompletion() {
+        PlantDetails detail = detailFixture();
+        detail.setIsPick(1);
+        detail.setHarvestStatus("picking");
+        detail.setBeginHarvestdate(LocalDate.of(2026, 6, 1));
+        when(detailsMapper.selectOne(any())).thenReturn(detail);
+        PickSubmitBo bo = new PickSubmitBo();
+        bo.setDetailId(detail.getId());
+        bo.setHarvestDate(LocalDate.of(2026, 6, 2));
+
+        service.submitPick(bo);
+        verifyNoInteractions(lifecycleRecords);
+
+        bo.setFinish(true);
+        service.submitPick(bo);
+        service.submitPick(bo);
+        verify(lifecycleRecords).record(detail, "harvest_end", bo.getHarvestDate(), List.of(), null, null);
+        org.mockito.Mockito.verifyNoMoreInteractions(lifecycleRecords);
+    }
+
 }

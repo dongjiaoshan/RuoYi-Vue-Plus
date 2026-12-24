@@ -1116,29 +1116,35 @@ public interface AggregateQueryMapper {
                            @Param("to") java.time.LocalDate to);
 
     /**
-     * 区间内「断配间隔」总天数 + 总记录数（断奶→配种配对，DATETIME 区间右开按配种日；月/年共用）。
+     * 区间内「断配间隔」总天数、总记录数和超过 7 天的次数（断奶→配种配对，DATETIME 区间右开按配种日；日/月/年共用）。
      *
-     * <p>口径修正（row13 T5）：每条区间内配种只配「紧邻它前一次断奶」——用相关子查询取该母猪
-     * {@code <= 配种日} 的 MAX(weaning_date)，避免对该母猪所有历史断奶做笛卡尔积灌水（旧版 JOIN
-     * 无最近一次约束，一头母猪多次断奶会重复计入）。再加 {@code DATEDIFF BETWEEN 0 AND 60} 上界
-     * 守卫（断配间隔正常 < 1 个月，> 60 天视为跨胎错配/脏数据剔除）。</p>
+     * <p>每次断奶只配它之后的<b>第一次</b>配种：返情、空怀、流产后的再次配种不是「断奶到配种」，不计入（D-0245）。
+     * 断奶日取该母猪 {@code <= 配种日} 的最近一次；间隔超过 60 天视为跨胎错配，剔除。</p>
      *
-     * @return {totalDays:Long, totalCount:Long}
+     * @return {totalDays:Long, totalCount:Long, overSevenCount:Long}
      */
-    @Select("SELECT COALESCE(SUM(DATEDIFF(b.breeding_date, w.weaning_date)),0) AS totalDays, "
-        + "       COUNT(*) AS totalCount "
-        + " FROM t_farm_pig_breeding b "
-        + " JOIN t_farm_pig_weaning w "
-        + "   ON w.pig_id = b.pig_id AND w.tenant_id = b.tenant_id AND w.del_flag = '0' "
-        + " WHERE b.tenant_id = #{tenantId} "
-        + "   AND b.del_flag = '0' "
-        + "   AND b.breeding_date >= #{from} "
-        + "   AND b.breeding_date <  #{to} "
-        + "   AND w.weaning_date = ( "
-        + "     SELECT MAX(w2.weaning_date) FROM t_farm_pig_weaning w2 "
-        + "      WHERE w2.tenant_id = #{tenantId} AND w2.del_flag = '0' "
-        + "        AND w2.pig_id = b.pig_id AND w2.weaning_date <= b.breeding_date ) "
-        + "   AND DATEDIFF(b.breeding_date, w.weaning_date) BETWEEN 0 AND 60")
+    @Select("""
+        SELECT COALESCE(SUM(gap), 0) AS totalDays, COUNT(*) AS totalCount,
+               COUNT(CASE WHEN gap > 7 THEN 1 END) AS overSevenCount
+          FROM (
+            SELECT DATEDIFF(m.breeding_date, m.weaned_at) AS gap
+              FROM (
+                SELECT b.id, b.pig_id, b.breeding_date,
+                       (SELECT MAX(w.weaning_date) FROM t_farm_pig_weaning w
+                         WHERE w.tenant_id = #{tenantId} AND w.del_flag = '0'
+                           AND w.pig_id = b.pig_id AND w.weaning_date <= b.breeding_date) AS weaned_at
+                  FROM t_farm_pig_breeding b
+                 WHERE b.tenant_id = #{tenantId} AND b.del_flag = '0'
+                   AND b.breeding_date >= #{from} AND b.breeding_date < #{to}
+              ) m
+             WHERE NOT EXISTS (
+                SELECT 1 FROM t_farm_pig_breeding e
+                 WHERE e.tenant_id = #{tenantId} AND e.del_flag = '0' AND e.pig_id = m.pig_id
+                   AND e.breeding_date >= m.weaned_at
+                   AND (e.breeding_date < m.breeding_date OR (e.breeding_date = m.breeding_date AND e.id < m.id)))
+          ) first_mating
+         WHERE gap BETWEEN 0 AND 60
+        """)
     Map<String, Object> sumWeanMateIntervalRange(@Param("tenantId") String tenantId,
                                                  @Param("from") java.time.LocalDateTime from,
                                                  @Param("to") java.time.LocalDateTime to);

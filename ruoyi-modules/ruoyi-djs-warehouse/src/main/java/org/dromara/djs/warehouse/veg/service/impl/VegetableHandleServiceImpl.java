@@ -23,6 +23,9 @@ import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.crop.service.ICropProductService;
 import org.dromara.djs.plant.plan.domain.PlantDetails;
 import org.dromara.djs.plant.plan.mapper.PlantDetailsMapper;
+import org.dromara.djs.plant.team.constant.PlantTeamConstants;
+import org.dromara.djs.plant.team.domain.query.PlantWorkTeamQuery;
+import org.dromara.djs.plant.team.service.IPlantWorkTeamService;
 import org.dromara.djs.warehouse.flow.constant.StockFlowTypes;
 import org.dromara.djs.warehouse.flow.domain.StockFlow;
 import org.dromara.djs.warehouse.flow.mapper.StockFlowMapper;
@@ -227,6 +230,8 @@ public class VegetableHandleServiceImpl
     private final IPlantActivityService plantActivityService;
     /** 作物产品配置 service（V6 row16-18：一个作物多个产品，采摘 / 处理按所选产品记账）。 */
     private final ICropProductService cropProductService;
+    /** 班组 service：采摘活动录入校验所选班组存在且启用（与后台果蔬入库同规则）。 */
+    private final IPlantWorkTeamService teamService;
 
     /**
      * 作物图 L2 兜底分类键（作物无 belong_type，统一走"蔬菜默认图"）。
@@ -248,7 +253,8 @@ public class VegetableHandleServiceImpl
                                       ProductInfoMapper productInfoMapper,
                                       ILossFlowService lossFlowService,
                                       IPlantActivityService plantActivityService,
-                                      ICropProductService cropProductService) {
+                                      ICropProductService cropProductService,
+                                      IPlantWorkTeamService teamService) {
         super(baseMapper);
         this.handleRecordMapper = handleRecordMapper;
         this.handleRecordTeamMapper = handleRecordTeamMapper;
@@ -265,6 +271,7 @@ public class VegetableHandleServiceImpl
         this.lossFlowService = lossFlowService;
         this.plantActivityService = plantActivityService;
         this.cropProductService = cropProductService;
+        this.teamService = teamService;
     }
 
     /**
@@ -495,66 +502,30 @@ public class VegetableHandleServiceImpl
         return handle;
     }
 
-    /**
-     * 毛菜处理称重回写种植产量：仓库称重 = 实际采摘产量，把累计 picked 写回 {@code t_plant_plant_details.actual_yield}，
-     * 让种植「采摘详情·已摘」反映仓库真实称重（#3=a 后采收 tab 不录重量，actual_yield 在种植侧无来源，唯一来源在此）。
-     *
-     * <p>定位：{@code planting_record} 不存 detail_id，按 (plot_id, crop_id) 匹配，优先已完成采摘（{@code harvest_status='completed'}）
-     * 的明细（V1 plot+crop 基本 1:1）。方向为 warehouse→plant 写，与本类已有 {@link CropInfoMapper} 依赖同向、不成环
-     * （plant 不反向依赖 warehouse）。</p>
-     *
-     * @param plotId      地块 id
-     * @param cropId      作物 id
-     * @param pickedTotal 该地块该作物累计采摘重量（vegetable_handle.picked_weight）
-     */
-    private void syncActualYieldToPlant(Long plotId, Long cropId, BigDecimal pickedTotal) {
-        if (plotId == null || cropId == null || pickedTotal == null) {
-            return;
+    private PlantDetails resolveOrdinaryHarvestSeason(PlantingRecord planting) {
+        String tenant = CropInfoMapper.pickTenant();
+        if (planting.getTenantId() != null && !tenant.equals(planting.getTenantId())) {
+            throw new ServiceException("种植记录不存在：" + planting.getId());
         }
-        List<PlantDetails> matches = plantDetailsMapper.selectList(
-            new LambdaQueryWrapper<PlantDetails>()
-                .eq(PlantDetails::getPlotId, plotId)
-                .eq(PlantDetails::getCropId, cropId)
-                .orderByDesc(PlantDetails::getId));
-        if (matches == null || matches.isEmpty()) {
-            log.warn("毛菜处理回写采摘产量：未找到 plant_details plotId={} cropId={}，跳过", plotId, cropId);
-            return;
+        cropInfoMapper.lockForPick(planting.getCropId());
+        List<PlantDetails> matches = plantingRecordMapper.selectHarvestSeasonForUpdate(planting.getId(), tenant);
+        if (matches.stream().anyMatch(detail -> Integer.valueOf(1).equals(detail.getIsPick()))) {
+            throw new ServiceException("该茬次为活动地块，请通过活动地块录入");
         }
-        PlantDetails target = matches.stream()
-            .filter(d -> "completed".equals(d.getHarvestStatus()))
-            .findFirst().orElse(matches.get(0));
-        plantDetailsMapper.update(null,
-            new LambdaUpdateWrapper<PlantDetails>()
-                .eq(PlantDetails::getId, target.getId())
-                .set(PlantDetails::getActualYield, pickedTotal)
-                .set(PlantDetails::getUpdateBy, LoginHelper.getUserId()));
+        if (matches.size() != 1) {
+            return null;
+        }
+        return matches.get(0);
     }
 
-    /**
-     * 采摘「地块称重完成」前置门：校验该地块该作物的种植采摘已完成
-     * （{@code t_plant_plant_details.harvest_status='completed'}，dict {@code djs_pick_status}「已完成」）。
-     *
-     * <p>口径：{@code planting_record} 不存 detail_id，按 (plot_id, crop_id) 匹配 plant_details（V1 plot+crop
-     * 基本 1:1，与 {@link #syncActualYieldToPlant} 同定位规则）；只要存在一条 {@code harvest_status='completed'}
-     * 即视为该地块采摘完成，放行。无任何匹配明细 / 全部未完成 → 抛 {@link ServiceException}「请先完成地块采收操作」。</p>
-     *
-     * <p>方向 warehouse→plant 只读查询，与本类已有 plant 依赖同向不成环。</p>
-     *
-     * @param plotId 地块 id
-     * @param cropId 作物 id
-     */
-    private void requirePlantHarvestCompleted(Long plotId, Long cropId) {
-        if (plotId == null || cropId == null) {
-            throw new ServiceException("请先完成地块采收操作");
-        }
-        Long completedCount = plantDetailsMapper.selectCount(
-            new LambdaQueryWrapper<PlantDetails>()
-                .eq(PlantDetails::getPlotId, plotId)
-                .eq(PlantDetails::getCropId, cropId)
-                .eq(PlantDetails::getHarvestStatus, PICK_STATUS_COMPLETED));
-        if (completedCount == null || completedCount == 0L) {
-            throw new ServiceException("请先完成地块采收操作");
-        }
+    private void syncOrdinaryYield(Long detailId, BigDecimal pickedTotal) {
+        plantDetailsMapper.update(null,
+            new LambdaUpdateWrapper<PlantDetails>()
+                .eq(PlantDetails::getId, detailId)
+                .eq(PlantDetails::getTenantId, CropInfoMapper.pickTenant())
+                .and(q -> q.ne(PlantDetails::getIsPick, 1).or().isNull(PlantDetails::getIsPick))
+                .set(PlantDetails::getActualYield, pickedTotal)
+                .set(PlantDetails::getUpdateBy, LoginHelper.getUserId()));
     }
 
     @Override
@@ -563,8 +534,23 @@ public class VegetableHandleServiceImpl
     }
 
     @Override
+    public List<VegPlotDetailVo> listOrdinaryInPlots(Long cropId) {
+        List<VegPlotDetailVo> plots = plantingRecordMapper.selectOrdinaryInPlots(cropId, CropInfoMapper.pickTenant());
+        fillPlotProducts(cropId, plots);
+        return plots;
+    }
+
+    @Override
     public List<VegCropVo> listCrops() {
-        List<VegCropVo> list = baseMapper.selectCropAggList();
+        return fillCropThumbnails(baseMapper.selectCropAggList());
+    }
+
+    @Override
+    public List<VegCropVo> listOrdinaryInCrops() {
+        return fillCropThumbnails(baseMapper.selectOrdinaryInCropAggList(CropInfoMapper.pickTenant()));
+    }
+
+    private List<VegCropVo> fillCropThumbnails(List<VegCropVo> list) {
         // IMG-LIB-001：thumbUrl 走 4 层 resolver（L1 作物 image_oss_id → L2 蔬菜默认图 → L3 全局），禁 N+1
         if (!list.isEmpty()) {
             List<ImageUrlResolver.Item> items = list.stream()
@@ -931,8 +917,9 @@ public class VegetableHandleServiceImpl
         // Step 1.1：勾「地块称重完成」(weighFinish=1) 才能提交的前置门——该地块对应种植采摘必须已完成
         // （种植端 t_plant_plant_details.harvest_status='completed'，dict djs_pick_status「已完成」）。
         // 未完成不允许在仓库侧标记称重完成（避免采摘未结束就锁死地块）。未勾完成（仅追加重量）不校验。
-        if (weighDone) {
-            requirePlantHarvestCompleted(planting.getPlotId(), planting.getCropId());
+        PlantDetails season = resolveOrdinaryHarvestSeason(planting);
+        if (weighDone && (season == null || !PICK_STATUS_COMPLETED.equals(season.getHarvestStatus()))) {
+            throw new ServiceException("请先完成地块采收操作");
         }
 
         // Step 1.2：本次过磅算作哪个产品（row17：作物多产品时由录入人选，单产品时服务端补首个）。
@@ -1016,7 +1003,9 @@ public class VegetableHandleServiceImpl
             seasonPicked = picked.add(baseMapper.sumPriorSourcePicked(planting.getTenantId(), planting.getPlotId(),
                 planting.getPlantDate(), planting.getId(), planting.getCropId()));
         }
-        syncActualYieldToPlant(planting.getPlotId(), planting.getCropId(), seasonPicked);
+        if (season != null) {
+            syncOrdinaryYield(season.getId(), seasonPicked);
+        }
 
         // Step 5：同步 planting_record.handle_status pending → processing
         if (STATUS_PENDING.equals(planting.getHandleStatus())) {
@@ -1096,6 +1085,10 @@ public class VegetableHandleServiceImpl
         boolean toPlatform = handleTarget != null && handleTarget == HANDLE_TARGET_PLATFORM;
         boolean toFeed = handleTarget != null && handleTarget == HANDLE_TARGET_FEED;
 
+        // 和采摘录入使用相同锁顺序，防止转活动与旧来源处理并发改变状态。
+        cropInfoMapper.lockForPick(planting.getCropId());
+        List<PlantDetails> seasons = plantingRecordMapper.selectHarvestSeasonForUpdate(planting.getId(), CropInfoMapper.pickTenant());
+
         // Step 3：找汇总行（必须先有采摘）
         VegetableHandle handle = baseMapper.selectByPlantingRecordId(planting.getId());
         if (handle == null) {
@@ -1117,7 +1110,11 @@ public class VegetableHandleServiceImpl
         }
 
         // Step 3.0b 序号9-Req2：未「称重完成」(is_weighed=1) 不得标记「处理完成」（客户 2026-06-20）
-        if (processDone && (handle.getIsWeighed() == null || handle.getIsWeighed() != 1)) {
+        boolean convertedOrdinary = !Integer.valueOf(1).equals(handle.getIsWeighed())
+            && nullSafe(handle.getPickedWeight()).signum() > 0
+            && seasons.stream().anyMatch(detail -> Integer.valueOf(1).equals(detail.getIsPick())
+                && detail.getActivitySwitchedAt() != null);
+        if (processDone && !Integer.valueOf(1).equals(handle.getIsWeighed()) && !convertedOrdinary) {
             throw new ServiceException("请先完成地块称重，再标记处理完成");
         }
 
@@ -1194,6 +1191,9 @@ public class VegetableHandleServiceImpl
         delta.setStockInWeight(stockIn);
         delta.setLossWeight(loss);
         delta.setHandleStatus(STATUS_PROCESSING);
+        if (convertedOrdinary) {
+            delta.setIsWeighed(1);
+        }
         if (processDone) {
             delta.setIsFinish(1);
             delta.setHandleStatus(STATUS_DONE);
@@ -1215,42 +1215,91 @@ public class VegetableHandleServiceImpl
     }
 
     @Override
+    public Long finishPickActivityIn(Long plantDetailId) {
+        return plantActivityService.finishActivityIntake(plantDetailId);
+    }
+
+    @Override
+    public List<IPlantActivityService.PickPlot> listPickActivityPlots(Long cropId) {
+        return plantActivityService.listPickPlots(cropId);
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public Long submitPickActivity(PickActivitySubmitBo bo) {
-        if (bo == null) {
-            throw new ServiceException("采摘去向录入参数为空");
+        return submitPickActivity(bo, null, false);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Long submitPickActivity(PickActivitySubmitBo bo, Long plantDetailId, boolean useBatchHarvestTeams) {
+        if (bo == null || bo.getCropId() == null) {
+            throw new ServiceException("作物不能为空");
+        }
+        BigDecimal weight = bo.getPickWeight();
+        if (Integer.valueOf(1).equals(bo.getFinishFlag()) && (weight == null || weight.signum() == 0)) {
+            throw new ServiceException("采摘活动已改为录入时平摊，请刷新小程序后重新录入");
+        }
+        if (weight == null || weight.signum() <= 0 || weight.stripTrailingZeros().scale() > 3
+            || weight.compareTo(new BigDecimal("999999999.999")) > 0) {
+            throw new ServiceException("采摘重量必须大于 0，最多九位整数和三位小数");
+        }
+        if (bo.getActivityDate() == null) {
+            throw new ServiceException("采摘日期不能为空");
         }
         boolean sale = "sale".equals(bo.getPickDest());
+        if (!sale && !PICK_DEST_VEG_FRESH.equals(bo.getPickDest())) {
+            throw new ServiceException("请选择销售或毛菜入库");
+        }
+        Integer percent = bo.getPerfPercent();
+        if (percent != null && (percent < 0 || percent > 100)) {
+            throw new ServiceException("绩效百分比须在 0 到 100 之间");
+        }
+        List<Long> teamIds = bo.getTeamIds() == null ? List.of()
+            : new ArrayList<>(new LinkedHashSet<>(bo.getTeamIds().stream().filter(Objects::nonNull).toList()));
+        if (!useBatchHarvestTeams) {
+            if (teamIds.isEmpty()) {
+                throw new ServiceException("请选择采摘班组");
+            }
+            PlantWorkTeamQuery teamQuery = new PlantWorkTeamQuery();
+            teamQuery.setTeamStatus(PlantTeamConstants.TEAM_STATUS_ACTIVE);
+            Set<Long> activeTeams = teamService.queryList(teamQuery).stream()
+                .map(team -> team.getId()).collect(Collectors.toSet());
+            if (!activeTeams.containsAll(teamIds)) {
+                throw new ServiceException("采摘班组不存在或已停用，请刷新后重新选择");
+            }
+        }
+        ScaleReading reading = ScaleReading.of(bo.getGrossWeight(), bo.getTareWeight(), weight);
+        Long productId = bo.getProductId() == null
+            ? resolveProductIdByCrop(bo.getCropId(), null)
+            : resolveRecordProductId(bo.getCropId(), bo.getProductId());
+        if (bo.getProductId() != null && productId == null) {
+            throw new ServiceException("所选产品不在该作物的产品配置中，请刷新后重试");
+        }
+        Long recorder = bo.getRecorderId() != null ? bo.getRecorderId() : LoginHelper.getUserId();
 
-        // 1. plant 侧：写 activity per-event 行 + 非销售去向累加所选地块产量（plant 自管 plant_details）
         PickActivityRecordBo plantBo = new PickActivityRecordBo();
         plantBo.setCropId(bo.getCropId());
         plantBo.setActivityDate(bo.getActivityDate());
-        plantBo.setPickWeight(bo.getPickWeight());
+        plantBo.setPickWeight(weight);
         plantBo.setPickDest(bo.getPickDest());
         plantBo.setPlotId(bo.getPlotId());
-        plantBo.setRecorderId(bo.getRecorderId());
-        plantBo.setFinishFlag(bo.getFinishFlag()); // DENGBO-R24 录入完成标志透传
-        plantBo.setTeamIds(bo.getTeamIds());       // row129 绩效班组多选透传（plant 侧落 junction）
+        plantBo.setPlantDetailId(plantDetailId);
+        plantBo.setUseBatchHarvestTeams(useBatchHarvestTeams);
+        plantBo.setRecorderId(recorder);
+        plantBo.setProductId(productId);
+        plantBo.setPerfPercent(percent);
+        plantBo.setTeamIds(teamIds);
         Long activityId = plantActivityService.recordPickActivity(plantBo);
 
-        // 2. 非销售去向：写仓库台账（销售不写仓库库存、只进产量分摊，已在 step1 plant 侧完成行写入）
-        //    DENGBO-R24：结算-only（仅录入完成、无本次重量）→ activityId 为 null，不写任何去向台账。
-        if (activityId != null && !sale) {
-            String cropName = bo.getCropName();
-            if (cropName == null || cropName.isBlank()) {
-                CropInfo crop = cropInfoMapper.selectById(bo.getCropId());
-                cropName = crop != null ? crop.getCropName() : null;
+        if (!sale) {
+            if (productId == null) {
+                throw new ServiceException("作物未关联果蔬成品，请先在作物管理配置产出产品");
             }
-            PickDestSubmitBo destBo = new PickDestSubmitBo();
-            destBo.setCropId(bo.getCropId());
-            destBo.setCropName(cropName);
-            destBo.setPlotId(bo.getPlotId());
-            destBo.setProductId(resolveProductIdByCrop(bo.getCropId(), null));
-            destBo.setPickDest(bo.getPickDest());
-            destBo.setWeight(bo.getPickWeight());
-            destBo.setRecorderId(bo.getRecorderId());
-            recordPickDestination(destBo);
+            if (!writeFreshVegStockIn(requireFreshVegLocationId(), productId, bo.getPlotId(), bo.getCropId(),
+                null, weight, recorder, new Date(), "采摘活动毛菜入库 #" + activityId, reading)) {
+                throw new ServiceException("毛菜入库产品不存在，请刷新作物产品配置");
+            }
         }
         return activityId;
     }
@@ -1393,28 +1442,7 @@ public class VegetableHandleServiceImpl
         feedLogMapper.insert(feedLog);
     }
 
-    /**
-     * 采摘活动各去向的产品口径：<b>工人选了哪个就是哪个</b>，没选才按作物主产品兜底。
-     *
-     * <p>不能写成 {@code resolveProductIdByCrop(cropId, bo.getProductId())}：那个方法把入参当
-     * 「兜底值」，只要作物配了产品就直接返回主产品、把工人选的产品丢掉。</p>
-     *
-     * <p>⚠️ <b>这一支目前是「备而未用」</b>：唯一调用链 {@code submitPickActivity} 在构造 BO 时就写死了
-     * {@code destBo.setProductId(resolveProductIdByCrop(cropId, null))}，而 {@code PickActivitySubmitBo}
-     * 根本没有 productId 字段、mp 采摘活动录入页也没有产品选择器 —— 所以 {@code bo.getProductId()}
-     * 恒等于作物默认产品，新旧行为完全一致。也就是说：<b>采摘活动直送饲料 / 直送月台这两条路，
-     * 记的仍然是作物默认产品</b>，多产品作物在有机饲喂记录（row54）和果蔬月台分卡（row55）上依旧会
-     * 退化成作物名。要真正打通得三处一起改：BO 加字段 + mp 加产品选择 + 去掉 submitPickActivity 里的
-     * 反解覆盖 —— 那是新增能力，不在本轮范围，已留痕给甲方决定。现网 0 行受影响
-     * （现有饲喂/月台记录全部来自毛菜处理 {@code submitProcess} 那条链路，产品是对的）。</p>
-     *
-     * <p>🔴 <b>真把 productId 打通时，必须同时在这里加「产品属于该作物配置」的守门</b>
-     * （照 {@link #resolveRecordProductId} 那道，它会对不属于的选择抛 400）。理由：这条链路写出的
-     * {@code handle_record} 就是果蔬月台卡的数据源，而收货侧对不属于该作物配置的产品是硬拒的 ——
-     * 上游不把门就会造出一张点进去收不了的卡，货永久卡在月台。
-     * 现在<b>没有</b>加这道门是有意的：{@code bo.getProductId()} 眼下并非客户端输入、而是调用方自己
-     * 预解析出来的作物主产品（本就取自产品配置），对它做「必须在配置里」的校验防不到任何真实入口。</p>
-     */
+    /** 优先使用调用方已校验的产品。 */
     private Long pickProductId(PickDestSubmitBo bo) {
         return bo.getProductId() != null ? bo.getProductId() : resolveProductIdByCrop(bo.getCropId(), null);
     }

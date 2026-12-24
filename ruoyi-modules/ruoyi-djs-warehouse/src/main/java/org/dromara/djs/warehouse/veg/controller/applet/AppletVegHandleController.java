@@ -5,10 +5,12 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.domain.R;
+import org.dromara.common.idempotent.annotation.RepeatSubmit;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.common.web.core.BaseController;
 import org.dromara.djs.warehouse.veg.domain.bo.HandleRecordSubmitBo;
+import org.dromara.djs.plant.activity.service.IPlantActivityService.PickPlot;
 import org.dromara.djs.warehouse.veg.domain.bo.HarvestSubmitBo;
 import org.dromara.djs.warehouse.veg.domain.bo.PickActivitySubmitBo;
 import org.dromara.djs.warehouse.veg.domain.bo.ProcessSubmitBo;
@@ -23,6 +25,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -124,13 +127,15 @@ public class AppletVegHandleController extends BaseController {
         return R.ok(service.submitProcess(bo));
     }
 
-    /**
-     * 采摘去向录入（DENGBO-R4 决策 A，mp 采摘活动录入弹窗）。
-     *
-     * <p>编排：plant 写 activity per-event 行 + 非销售累加地块产量；非销售去向写仓库台账。
-     * 销售去向不写仓库库存（只进产量分摊）。warehouse → plant 单向依赖，编排放本模块。</p>
-     */
     @SaCheckLogin
+    @GetMapping("/pickActivity/options")
+    public R<List<PickPlot>> pickActivityOptions(
+        @RequestParam @NotNull Long cropId) {
+        return R.ok(service.listPickActivityPlots(cropId));
+    }
+
+    @SaCheckLogin
+    @RepeatSubmit
     @PostMapping("/pickActivity")
     public R<Long> pickActivity(@Valid @RequestBody PickActivitySubmitBo bo) {
         return R.ok(service.submitPickActivity(bo));

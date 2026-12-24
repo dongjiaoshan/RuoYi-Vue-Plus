@@ -464,6 +464,17 @@
    "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中出现的果蔬产品去重数（含 kg 单）；月、年按期内去重（D-0236）"
   },
   {
+   "name": "果蔬产品原材料品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.vegDemandMaterialCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中的果蔬产品对应的原材料去重数，如有机松花菜 400g、800g 都是松花菜，算 1 种（D-0245）；月、年按期内去重"
+  },
+  {
    "name": "其他产品需求件数",
    "unit": "件",
    "row": null,
@@ -484,6 +495,17 @@
    "den": null,
    "factor": null,
    "caliber": "同上，以 kg 为单位的需求合计"
+  },
+  {
+   "name": "其他产品需求品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.otherDemandSkuCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求：白条、猪肉、果蔬以外的产品去重数（D-0245）；月、年按期内去重"
   },
   {
    "name": "果蔬品类数",
@@ -552,6 +574,17 @@
    "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中出现的果蔬产品去重数（含 kg 单）；月、年按期内去重（D-0236）"
   },
   {
+   "name": "果蔬产品原材料品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "MONTH",
+   "field": "x.vegDemandMaterialCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中的果蔬产品对应的原材料去重数，如有机松花菜 400g、800g 都是松花菜，算 1 种（D-0245）；月、年按期内去重"
+  },
+  {
    "name": "其他产品需求件数",
    "unit": "件",
    "row": null,
@@ -572,6 +605,17 @@
    "den": null,
    "factor": null,
    "caliber": "同上，以 kg 为单位的需求合计"
+  },
+  {
+   "name": "其他产品需求品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "MONTH",
+   "field": "x.otherDemandSkuCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求：白条、猪肉、果蔬以外的产品去重数（D-0245）；月、年按期内去重"
   },
   {
    "name": "果蔬品类数",
@@ -640,6 +684,17 @@
    "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中出现的果蔬产品去重数（含 kg 单）；月、年按期内去重（D-0236）"
   },
   {
+   "name": "果蔬产品原材料品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "YEAR",
+   "field": "x.vegDemandMaterialCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求中的果蔬产品对应的原材料去重数，如有机松花菜 400g、800g 都是松花菜，算 1 种（D-0245）；月、年按期内去重"
+  },
+  {
    "name": "其他产品需求件数",
    "unit": "件",
    "row": null,
@@ -662,6 +717,17 @@
    "caliber": "同上，以 kg 为单位的需求合计"
   },
   {
+   "name": "其他产品需求品类数",
+   "unit": "种",
+   "row": null,
+   "granularity": "YEAR",
+   "field": "x.otherDemandSkuCount",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "需求日在本期、已确认及之后状态（不含草稿、待确认、已取消）的门店需求：白条、猪肉、果蔬以外的产品去重数（D-0245）；月、年按期内去重"
+  },
+  {
    "name": "果蔬品类数",
    "unit": "种",
    "row": null,
@@ -673,15 +739,26 @@
    "caliber": "本期确认到店的果蔬产品去重数，到店日与果蔬接收量相同；月、年按期内去重（D-0236）"
   },
   {
-   "name": "果蔬产品需求满足率",
+   "name": "需求满足率",
+   "unit": "%",
+   "row": null,
+   "granularity": "DAY",
+   "field": "x.demandFulfillmentRate",
+   "num": null,
+   "den": null,
+   "factor": null,
+   "caliber": "本店当天各需求产品满足率之和 ÷ 需求产品数。每个产品的满足率 = 到店量 ÷ 需求量，最高 100%；到店量与需求单一致，发车日期不限。全部产品都算，礼盒按盒、kg 类按实重、白条按扇、其余按份；需求日只统计到昨天（D-0254）。"
+  },
+  {
+   "name": "需求满足率",
    "unit": "%",
    "row": null,
    "granularity": "MONTH",
-   "field": "x.vegDemandFulfillmentRate",
+   "field": "x.demandFulfillmentRate",
    "num": null,
    "den": null,
    "factor": null,
-   "caliber": "本店当月每天满足率的算术平均（有需求的天）；每天 = 需求日当天实际发货份数 ÷ 需求份数（同产品对齐，超发按需求截断，不含 kg 单），与仓库第 22、27 行同一算法，按门店拆开（D-0240 / D-0241）"
+   "caliber": "本店当月未舍入的每日需求满足率之和 ÷ 有需求的天数，最后舍入。每个产品的满足率 = 到店量 ÷ 需求量，最高 100%；到店量与需求单一致，发车日期不限。全部产品都算，礼盒按盒、kg 类按实重、白条按扇、其余按份；需求日只统计到昨天（D-0254）。"
   }
  ]
 }

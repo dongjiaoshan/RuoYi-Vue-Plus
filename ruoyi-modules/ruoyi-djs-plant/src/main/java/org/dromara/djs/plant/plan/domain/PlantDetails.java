@@ -142,6 +142,15 @@ public class PlantDetails extends TenantEntity {
      */
     private LocalDateTime rotatedAt;
 
+    /** 活动地块采摘完成后的仓库入库收口时间。 */
+    private LocalDateTime activityInFinishedAt;
+
+    /** 仅采摘中的普通地块转为活动时记录，保留转换前普通入库来源。 */
+    private LocalDateTime activitySwitchedAt;
+
+    /** 活动初始时保留的普通采摘累计重量，用于普通采收历史统计。 */
+    private BigDecimal ordinaryYieldBeforeActivity;
+
     @TableLogic
     private String delFlag;
 

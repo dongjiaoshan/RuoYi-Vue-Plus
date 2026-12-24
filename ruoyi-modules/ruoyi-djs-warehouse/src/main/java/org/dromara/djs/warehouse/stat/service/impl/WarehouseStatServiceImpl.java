@@ -549,7 +549,7 @@ public class WarehouseStatServiceImpl implements IWarehouseStatService {
 
     /**
      * 汇总仓库月表 t_warehouse_monthly_record（row18，从已落盘日表 Σ 回读，UPSERT 幂等）。
-     * 白条出品率取正值日平均。分割率用同批产出总重除以领用总重。
+     * 白条出品率、分割率分别按各自的重量分子与分母汇总。
      *
      * <p>本方法总是把当月<b>全部</b>日表行重扫一遍，所以逐日重算时每跑完一天刷一次月表都是安全的
      * （不是增量累加，最后一天跑完即得当月正确值）。</p>
@@ -575,9 +575,13 @@ public class WarehouseStatServiceImpl implements IWarehouseStatService {
         r.setReceivedBarAvgWeight(divideOrZero(r.getReceivedBarWeight(), BigDecimal.valueOf(r.getReceivedBarPigCount()), 3));
         r.setSumDailyBarYieldRate(scale3(mapBd(m, "sumDailyBarRate")));
         r.setPositiveBarYieldDays(mapInt(m, "positiveBarRateDays"));
-        // 与小程序月矩阵一致：使用日率合计和正值日数。
-        r.setBarYieldRate(divideOrZero(r.getSumDailyBarYieldRate(), BigDecimal.valueOf(r.getPositiveBarYieldDays()), 2));
-        r.setMatrixBarYieldRate(r.getBarYieldRate());
+        if (m.get("sumBarYieldBaseWeight") != null) {
+            r.setBarYieldNumerWeight(scale3(mapBd(m, "sumBarYieldNumerWeight")));
+            r.setBarYieldBaseWeight(scale3(mapBd(m, "sumBarYieldBaseWeight")));
+            r.setBarYieldRate(percent2OrNull(r.getBarYieldNumerWeight(), r.getBarYieldBaseWeight()));
+        }
+        r.setMatrixBarYieldRate(divideOrZero(r.getSumDailyBarYieldRate(),
+            BigDecimal.valueOf(r.getPositiveBarYieldDays()), 2));
         r.setBarYieldRateSum(mapBd(m, "barYieldRateSum").setScale(2, RoundingMode.HALF_UP));
         r.setBarYieldRateDays(mapInt(m, "barYieldRateDays"));
 

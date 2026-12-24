@@ -21,6 +21,7 @@ import org.dromara.djs.warehouse.flow.mapper.StockFlowMapper;
 import org.dromara.djs.warehouse.inout.domain.bo.*;
 import org.dromara.djs.warehouse.inout.domain.vo.CutWorkbenchBarVo;
 import org.dromara.djs.warehouse.inout.domain.vo.CutStoreDemandVo;
+import org.dromara.djs.warehouse.inout.domain.vo.CutMaterialDemandWeightVo;
 import org.dromara.djs.warehouse.inout.mapper.InoutWorkbenchMapper;
 import org.dromara.djs.warehouse.location.domain.LocationInfo;
 import org.dromara.djs.warehouse.location.mapper.LocationInfoMapper;
@@ -101,6 +102,56 @@ class InoutWorkbenchServiceTest {
         assertThat(result.requestId()).isEqualTo(KEY);
         verifyNoInteractions(inhouseMapper, burnService, productionService, stockService, barMapper);
     }
+    @Test void cutProductsAttachTodayDemandByMaterialAndPreserveUnknownWeights() {
+        CutProductTypeVo pending = new CutProductTypeVo();
+        pending.setProductId(2L);
+        CutProductTypeVo fulfilled = new CutProductTypeVo();
+        fulfilled.setProductId(3L);
+        CutProductTypeVo unconfigured = new CutProductTypeVo();
+        unconfigured.setProductId(4L);
+        CutProductTypeVo noDemand = new CutProductTypeVo();
+        noDemand.setProductId(5L);
+        when(cutService.queryCutProductTypes()).thenReturn(List.of(pending, fulfilled, unconfigured, noDemand));
+        when(workbenchMapper.selectTodayCutMaterialDemandWeights(any(), isNull())).thenReturn(List.of(
+            new CutMaterialDemandWeightVo(2L, new BigDecimal("2.375"), true),
+            new CutMaterialDemandWeightVo(3L, BigDecimal.ZERO, false),
+            new CutMaterialDemandWeightVo(4L, null, true)));
+
+        assertThat(service.cutProducts()).containsExactly(pending, fulfilled, unconfigured, noDemand);
+        assertThat(pending.getTodayRemainingDemandWeight()).isEqualByComparingTo("2.375");
+        assertThat(fulfilled.getTodayRemainingDemandWeight()).isEqualByComparingTo("0");
+        assertThat(unconfigured.getTodayRemainingDemandWeight()).isNull();
+        assertThat(noDemand.getTodayRemainingDemandWeight()).isZero();
+        assertThat(List.of(pending, fulfilled, unconfigured)).allMatch(p -> Boolean.TRUE.equals(p.getHasTodayDemand()));
+        assertThat(noDemand.getHasTodayDemand()).isFalse();
+        assertThat(pending.getHasNonDirectTodayDemand()).isTrue();
+        assertThat(fulfilled.getHasNonDirectTodayDemand()).isFalse();
+        assertThat(unconfigured.getHasNonDirectTodayDemand()).isTrue();
+        assertThat(noDemand.getHasNonDirectTodayDemand()).isFalse();
+        verify(workbenchMapper).selectTodayCutMaterialDemandWeights(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")), null);
+    }
+    @Test void cutStoreDemandViewUsesOneBusinessDateAndIncludesPreparation() {
+        CutProductTypeVo material = new CutProductTypeVo();
+        material.setProductId(2L);
+        when(cutService.queryCutProductTypes()).thenReturn(List.of(material));
+        var today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        CutStoreDemandVo direct = new CutStoreDemandVo();
+        direct.setDirectSaleEligible(true);
+        CutStoreDemandVo preparation = new CutStoreDemandVo();
+        preparation.setDirectSaleEligible(false);
+        when(workbenchMapper.selectCutStoreDemands(2L, today, false)).thenReturn(List.of(direct));
+        when(workbenchMapper.selectCutStoreDemands(2L, today, true)).thenReturn(List.of(direct, preparation));
+        when(workbenchMapper.selectTodayCutMaterialDemandWeights(today, 2L)).thenReturn(
+            List.of(new CutMaterialDemandWeightVo(2L, new BigDecimal("3.500"), true)));
+
+        assertThat(service.cutStoreDemands(2L)).containsExactly(direct);
+        var view = service.cutStoreDemandView(2L);
+        assertThat(view.hasTodayDemand()).isTrue();
+        assertThat(view.todayRemainingDemandWeight()).isEqualByComparingTo("3.500");
+        assertThat(view.hasNonDirectTodayDemand()).isTrue();
+        assertThat(view.demands()).containsExactly(direct, preparation);
+    }
+
     @Test void cutCardsUseTheSameReceivingAgeForPickedAndUnpickedHalves() {
         var unpicked = new CutWorkbenchBarVo(); unpicked.setBarInfoId(1L); unpicked.setInhouseId(2L);
         var picked = new CutWorkbenchBarVo(); picked.setBarInfoId(1L); picked.setCutRecordId(3L);
@@ -200,7 +251,7 @@ class InoutWorkbenchServiceTest {
         var product=new CutProductTypeVo(); product.setProductId(2L); product.setDefaultLocationId(10L);
         when(cutService.queryCutProductTypes()).thenReturn(List.of(product));
         var demand=new CutStoreDemandVo(); demand.setProductId(40L); demand.setStoreId(30L); demand.setMinimumWeight(new BigDecimal("5")); demand.setProductUnit("kg");
-        when(workbenchMapper.selectCutStoreDemands(eq(2L),any())).thenReturn(List.of(demand)); return bo;
+        when(workbenchMapper.selectCutStoreDemands(eq(2L),any(),eq(false))).thenReturn(List.of(demand)); return bo;
     }
     @Test void storeCutUsesOnlyReceiptBasketAndCreatesMappedProductionBeforeSavingReceipt() {
         var bo=storeCutBo();

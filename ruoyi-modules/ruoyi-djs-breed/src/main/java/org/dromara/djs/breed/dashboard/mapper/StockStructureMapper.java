@@ -97,6 +97,27 @@ public interface StockStructureMapper {
     List<StructureDayRow> selectRange(@Param("tenantId") String tenantId, @Param("from") LocalDate from,
                                       @Param("to") LocalDate to);
 
+    /** 逐日统计在养育肥猪在月末和未来四个周界达到 366 日龄的累计头数。 */
+    @Select("""
+        SELECT snap_date AS statDate,
+               COUNT(CASE WHEN DATEDIFF(LAST_DAY(snap_date), birthDate) > 365 THEN 1 END) AS monthEnd,
+               COUNT(CASE WHEN DATEDIFF(DATE_ADD(snap_date, INTERVAL 7 DAY), birthDate) > 365 THEN 1 END) AS throughWeek1,
+               COUNT(CASE WHEN DATEDIFF(DATE_ADD(snap_date, INTERVAL 14 DAY), birthDate) > 365 THEN 1 END) AS throughWeek2,
+               COUNT(CASE WHEN DATEDIFF(DATE_ADD(snap_date, INTERVAL 21 DAY), birthDate) > 365 THEN 1 END) AS throughWeek3,
+               COUNT(CASE WHEN DATEDIFF(DATE_ADD(snap_date, INTERVAL 28 DAY), birthDate) > 365 THEN 1 END) AS throughWeek4
+        FROM (
+            SELECT snap_date, CASE WHEN pig_type = 'fattening' AND current_status <> 'END' THEN birth_date END AS birthDate
+            FROM t_farm_pig_snapshot
+            WHERE tenant_id = #{tenantId} AND snap_date BETWEEN #{from} AND #{to}
+        ) snapshot
+        GROUP BY snap_date
+        """)
+    List<FatteningAgeCounts> selectFatteningAgeCounts(@Param("tenantId") String tenantId,
+                                                      @Param("from") LocalDate from, @Param("to") LocalDate to);
+
+    record FatteningAgeCounts(LocalDate statDate, int monthEnd, int throughWeek1, int throughWeek2,
+                              int throughWeek3, int throughWeek4) {}
+
     record CodeCount(String code, int headCount) {}
 
     record ParityCount(int parity, int headCount) {}

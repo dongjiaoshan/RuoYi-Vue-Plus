@@ -9,8 +9,7 @@ import org.dromara.common.core.exception.ServiceException;
 import org.dromara.djs.common.image.service.ImageUrlResolver;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
-import org.dromara.djs.plant.farm.domain.bo.GrowRecordBo;
-import org.dromara.djs.plant.farm.service.IFarmRecordsService;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.pick.domain.bo.PickSubmitBo;
 import org.dromara.djs.plant.pick.domain.vo.PickCropTaskVo;
 import org.dromara.djs.plant.pick.domain.vo.PickSummaryVo;
@@ -38,7 +37,6 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -67,13 +65,11 @@ public class AppletPickServiceImpl implements IAppletPickService {
     private final CropInfoMapper cropMapper;
     private final PlantWorkTeamMapper teamMapper;
     private final PlantWorkPeopleMapper peopleMapper;
-    private final IFarmRecordsService farmRecordsService;
+    private final FarmLifecycleRecordService lifecycleRecords;
     private final org.dromara.djs.plant.farm.mapper.FarmRecordsMapper farmRecordsMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final ImageUrlResolver imageUrlResolver;
     private final org.dromara.djs.plant.team.service.PlantTeamLinkService teamLinkService;
-    /** row260：取「已录入未落地块」的采摘量（销售去向未结算部分），与 Σactual_yield 相加成已采产量。 */
-    private final org.dromara.djs.plant.activity.mapper.PlantActivityMapper activityMapper;
     private final PlotIdleIntervalService idleIntervals;
 
     /** 作物 L2 默认图统一走果蔬（IMG-LIB-001）。 */
@@ -86,15 +82,9 @@ public class AppletPickServiceImpl implements IAppletPickService {
      */
     private static final int IS_PICK_NORMAL = 2;
 
-    /**
-     * 游客采摘活动渠道（{@code plant_details.is_pick=1}）。row260：销售去向未结算量只属于本渠道
-     * （{@code settlePickActivity} 只结算进 is_pick=1 地块），普通采收视图不得并入。
-     */
+    /** 游客采摘活动渠道。 */
     private static final int IS_PICK_ACTIVITY = 1;
-    /** harvest_activity：采摘计划设为「采摘活动」(is_pick=1) 的采摘行为农事类型（djs_farm_work_type）。 */
-    private static final String HARVEST_FARM_TYPE = "harvest_activity";
-    /** harvest：普通采收 (is_pick=2) 农事类型，区别于游客采摘活动（FIX-PLT-AD-PICK-FARMTYPE-001）。 */
-    private static final String HARVEST_NORMAL_FARM_TYPE = "harvest";
+
     /**
      * 育苗（保育）地块类型（{@code djs_plot_type='nursery'}）：92.1 育苗地块须先移栽才进采收，
      * 采收列表卡 / 作物详情地块列表均排除此类地块（与移栽域「保育地块=移栽源」口径一致）。
@@ -122,13 +112,38 @@ public class AppletPickServiceImpl implements IAppletPickService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void submitPick(PickSubmitBo bo) {
-        PlantDetails detail = detailsMapper.selectById(bo.getDetailId());
+        PlantDetails current = detailsMapper.selectOne(new LambdaQueryWrapper<PlantDetails>()
+            .eq(PlantDetails::getId, bo.getDetailId()));
+        if (current == null) {
+            throw new ServiceException("采摘明细不存在或已删除：" + bo.getDetailId());
+        }
+        cropMapper.lockForPick(current.getCropId());
+        PlantDetails detail = detailsMapper.selectOne(new LambdaQueryWrapper<PlantDetails>()
+            .eq(PlantDetails::getId, bo.getDetailId()).last("FOR UPDATE"));
         if (detail == null) {
             throw new ServiceException("采摘明细不存在或已删除：" + bo.getDetailId());
         }
         boolean finish = Boolean.TRUE.equals(bo.getFinish());
+        boolean activity = Integer.valueOf(IS_PICK_ACTIVITY).equals(detail.getIsPick());
+        if (activity && detail.getActivityInFinishedAt() != null) {
+            if (finish) {
+                return;
+            }
+            throw new ServiceException("该活动地块已完成入库处理，不能重新开始采摘");
+        }
+        if ("completed".equals(detail.getHarvestStatus())) {
+            if (!activity) {
+                throw new ServiceException("该地块已完成采摘");
+            }
+            if (finish) {
+                return;
+            }
+        }
+        if (!activity && !finish && "picking".equals(detail.getHarvestStatus())) {
+            throw new ServiceException("该地块已开始采摘");
+        }
         // FIX-PLT-MP-PICK-001（#3=a 按原型）：采收 tab 只走"开始/完成采摘"流程（采摘人员 + 日期），
-        // 不录重量。采摘重量由采摘去向录入 recordPickActivity 落账（非销售即时累加 actual_yield，销售结算时分摊）。
+        // 不录重量。采摘活动重量由独立的活动录入入口分摊。
         String targetStatus = finish ? "completed" : "picking";
 
         // SM-4 并发加固：地块「首次离开 pending（待采摘）」是发 PlantPickedEvent 的唯一闸门。
@@ -145,7 +160,8 @@ public class AppletPickServiceImpl implements IAppletPickService {
         boolean wonActivation = affected > 0;
 
         // 1. 首次采收回填 begin_harvestdate
-        if (detail.getBeginHarvestdate() == null) {
+        boolean firstHarvest = detail.getBeginHarvestdate() == null;
+        if (firstHarvest) {
             detail.setBeginHarvestdate(bo.getHarvestDate());
         }
 
@@ -194,23 +210,17 @@ public class AppletPickServiceImpl implements IAppletPickService {
         // 决策①：绝不动 is_pick
         detailsMapper.updateById(detail);
 
-        // 5. INSERT 一行 t_plant_farm_records（farm_type='harvest_activity'，可追溯）
-        //    复用 IFarmRecordsService.submitGrow（内含 record_no 生成 + plot_type/crop_name 冗余）。
-        //    采收按班组记录：所选「采收班组」落 farm_records.farm_by（本次留痕）；operator_user_id 留空。
-        //    首次开始采摘时同步写 plant_details.harvest_by（见 1.1），供完成采摘反显锁定同一班组。
-        GrowRecordBo grow = new GrowRecordBo();
-        // 口径（FIX-PLT-AD-PICK-FARMTYPE-001）：is_pick=1 设为采摘活动 → harvest_activity；其余普通采收 → harvest（采收）。
-        grow.setFarmType(detail.getIsPick() != null && detail.getIsPick() == 1
-            ? HARVEST_FARM_TYPE : HARVEST_NORMAL_FARM_TYPE);
-        grow.setPlantId(detail.getPlantId());
-        grow.setPlotId(detail.getPlotId());
-        grow.setCropId(detail.getCropId());
-        grow.setFarmBy(effPickTeams.isEmpty() ? bo.getTeamId() : effPickTeams.get(0));   // 采收班组落 farm_by（多选第一个）
-        grow.setFarmByIds(effPickTeams);   // row40：farm_records 班组全集 sync 中间表
-        grow.setFarmDate(bo.getHarvestDate());
-        grow.setProofOssIds(joinOssIds(bo.getProofOssIds()));
-        grow.setRemark(bo.getRemark());
-        farmRecordsService.submitGrow(grow);
+        LocalDate harvestDate = bo.getHarvestDate();
+        String proof = joinOssIds(bo.getProofOssIds());
+        boolean recordStart = activity ? firstHarvest : (!finish || wonActivation);
+        if (recordStart) {
+            lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_START,
+                harvestDate, effPickTeams, finish ? null : proof, finish ? null : bo.getRemark());
+        }
+        if (finish) {
+            lifecycleRecords.record(detail, FarmLifecycleRecordService.HARVEST_END,
+                harvestDate, effPickTeams, proof, bo.getRemark());
+        }
 
         // 6. CROSS-FLOW-002：地块首次进入活跃采摘态（待采摘 → 采摘中/已完成）时发 PlantPickedEvent，
         //    warehouse 域 listener 在 AFTER_COMMIT 写 1 行 t_warehouse_planting_record(handle_status='pending') 待办，
@@ -249,14 +259,17 @@ public class AppletPickServiceImpl implements IAppletPickService {
         // 当月地块 = is_pick=2（非游客）且采摘窗口 [earliest, last] 与当月 [firstDay, lastDay] 相交的明细。
         List<PlantDetails> monthly = detailsMapper.selectList(
             new LambdaQueryWrapper<PlantDetails>()
-                .eq(PlantDetails::getIsPick, IS_PICK_NORMAL)
+                .and(w -> w.eq(PlantDetails::getIsPick, IS_PICK_NORMAL)
+                    .or(converted -> converted.isNotNull(PlantDetails::getActivitySwitchedAt)))
                 .le(PlantDetails::getEarliestHarvestdate, lastDay)
                 .ge(PlantDetails::getLastHarvestdate, firstDay)
                 .select(PlantDetails::getHarvestStatus, PlantDetails::getCropId,
-                    PlantDetails::getBeginHarvestdate, PlantDetails::getActualYield));
+                    PlantDetails::getBeginHarvestdate, PlantDetails::getActualYield,
+                    PlantDetails::getActivitySwitchedAt, PlantDetails::getOrdinaryYieldBeforeActivity));
 
-        long total = monthly.size();
-        long completed = monthly.stream().filter(d -> "completed".equals(d.getHarvestStatus())).count();
+        List<PlantDetails> ordinaryTasks = monthly.stream().filter(d -> d.getActivitySwitchedAt() == null).toList();
+        long total = ordinaryTasks.size();
+        long completed = ordinaryTasks.stream().filter(d -> "completed".equals(d.getHarvestStatus())).count();
         int rate = total == 0 ? 0 : (int) Math.round(completed * 100.0 / total);
 
         // 当月实际已采摘明细 = begin_harvestdate 落当月（真正开采过的，排除仅计划窗口相交的 pending 作物）。
@@ -273,7 +286,8 @@ public class AppletPickServiceImpl implements IAppletPickService {
         //   采收无「销售」去向，不补未结算销售量——销售是采摘活动(is_pick=1)概念，且销售流水按作物聚合
         //   无 is_pick 维度，若在此补加会把同作物采摘活动的销售误算进采收当月 KPI（row176 clean-QA 命中）。
         BigDecimal monthWeight = picked.stream()
-            .map(d -> d.getActualYield() == null ? BigDecimal.ZERO : d.getActualYield())
+            .map(d -> d.getActivitySwitchedAt() == null ? d.getActualYield() : d.getOrdinaryYieldBeforeActivity())
+            .map(weight -> weight == null ? BigDecimal.ZERO : weight)
             .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         PickSummaryVo vo = new PickSummaryVo();
@@ -300,8 +314,10 @@ public class AppletPickServiceImpl implements IAppletPickService {
                 // r55：采摘只显「种植完成」地块——与详情页 listCropPlots 同口径（plant_status='completed'），
                 // 保证列表卡 plotCount 与点进详情看到的地块数一致。
                 .eq(PlantDetails::getPlantStatus, "completed")
-                .le(PlantDetails::getEarliestHarvestdate, lastDay)
-                .ge(PlantDetails::getLastHarvestdate, firstDay));
+                .isNull(pickFlag == IS_PICK_ACTIVITY, PlantDetails::getRotatedAt)
+                .and(w -> w.le(PlantDetails::getEarliestHarvestdate, lastDay)
+                    .ge(PlantDetails::getLastHarvestdate, firstDay)
+                    .or(pickFlag == IS_PICK_ACTIVITY, active -> active.eq(PlantDetails::getHarvestStatus, "picking"))));
         if (CollUtil.isEmpty(all)) {
             return Collections.emptyList();
         }
@@ -350,14 +366,6 @@ public class AppletPickServiceImpl implements IAppletPickService {
             : cropMapper.selectByIds(cropIds).stream()
                 .collect(Collectors.toMap(CropInfo::getId, c -> c, (a, b) -> a));
 
-        // row260：各作物「已录入未落地块」的采摘量（销售去向未结算部分），一次批量取避免 N+1。
-        // ⚠️ 只在采摘活动渠道（is_pick=1）并入：settlePickActivity 只把销售量结算进 is_pick=1 地块，
-        // 算到普通采收（is_pick=2）头上就是凭空多出一笔与该渠道无关的产量（QA 对抗验收实测复现：
-        // 同一作物同时有 is_pick=1/2 两批地块时，isPick=2 的 cropPickedTotal 也返回了那 100kg）。
-        Map<Long, BigDecimal> pendingByCrop = pickFlag == IS_PICK_ACTIVITY
-            ? loadUnsettledPickedByCrops(cropIds)
-            : Map.of();
-
         Map<String, BigDecimal> cropTaskLossMap = loadDisasterLossByPlotCrop(cropIds);
         List<PickCropTaskVo> result = new ArrayList<>(byCrop.size());
         for (Map.Entry<Long, List<PlantDetails>> e : byCrop.entrySet()) {
@@ -383,16 +391,10 @@ public class AppletPickServiceImpl implements IAppletPickService {
             vo.setExpectedYield(rows.stream()
                 .map(d -> netExpectedYield(d, cropTaskLossMap))
                 .reduce(BigDecimal.ZERO, BigDecimal::add));
-            // 已采重量 = Σ(本卡可见地块 actual_yield) + 本作物未结算销售量，与详情页头卡 cropPickedTotal 严格同源。
-            //   row260（Kevin 2026-08-01 定「计入，按作物汇总」）：销售去向按 DENGBO-R4/R24 故意不即时分摊，
-            //   要等整批地块采摘完成才均分进 actual_yield；结算前只看 Σactual_yield 会让「录了 100kg」显示成 0
-            //   （客户原话「已采产量没有显示数据」）。故把未结算量并进来，录了即可见。
-            //   注：未结算量按 **作物** 汇总（流水只带 crop_id 不带地块/批次），同一作物存在多批次时
-            //   这部分会算在当前展示的批次卡上——这是取「即时可见」而接受的已知代价。
             vo.setActualYield(rows.stream()
-                .map(d -> d.getActualYield() == null ? BigDecimal.ZERO : d.getActualYield())
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .add(pendingByCrop.getOrDefault(e.getKey(), BigDecimal.ZERO)));
+                .map(AppletPickServiceImpl::currentPickYield)
+                .map(weight -> weight == null ? BigDecimal.ZERO : weight)
+                .reduce(BigDecimal.ZERO, BigDecimal::add));
             result.add(vo);
         }
 
@@ -433,8 +435,10 @@ public class AppletPickServiceImpl implements IAppletPickService {
                 // r55：采摘只显「种植完成」地块——明细 plant_status='completed'（种植阶段已结束才可采摘）。
                 // 未完成种植（plant_status!='completed'）的明细不进采摘详情地块列表（邓博定：种植完成=completed）。
                 .eq(PlantDetails::getPlantStatus, "completed")
-                .le(PlantDetails::getEarliestHarvestdate, lastDay)
-                .ge(PlantDetails::getLastHarvestdate, firstDay)
+                .isNull(pickFlag == IS_PICK_ACTIVITY, PlantDetails::getRotatedAt)
+                .and(w -> w.le(PlantDetails::getEarliestHarvestdate, lastDay)
+                    .ge(PlantDetails::getLastHarvestdate, firstDay)
+                    .or(pickFlag == IS_PICK_ACTIVITY, active -> active.eq(PlantDetails::getHarvestStatus, "picking")))
                 .orderByAsc(PlantDetails::getEarliestHarvestdate)
                 .orderByAsc(PlantDetails::getId));
         // r19：与列表卡（listCropTasks）同口径，只展示地块 plot_status IN(2 种植,3 采摘)，排除 1 空闲。
@@ -465,76 +469,13 @@ public class AppletPickServiceImpl implements IAppletPickService {
     }
 
     @Override
-    public boolean isCropSettled(Long cropId, Integer isPick) {
-        if (cropId == null) {
-            throw new ServiceException("作物 id 必填");
-        }
-        int pickFlag = isPick == null ? IS_PICK_NORMAL : isPick;
-        // row7（何涛 2026-07-17）：头卡「采摘重量录入」按钮置灰口径 = 该作物采摘活动地块**全部已结算**
-        //   （无未结算地块）。原「存在任一已结算地块即置灰」太黏——首轮「录入完成」后再新增采摘活动地块
-        //   （pick_settle_round=0 未结算）时按钮仍恒灰、无法为新地块继续录入。改为「无未结算地块才置灰」：
-        //   新地块出现即 unsettled>0 → 返 false → 按钮重新可用，与 settlePickActivity 按 settle_round 隔离
-        //   新地块单独结算同口径。仍刻意不带日期/当月窗口/plot_status 过滤，使跨完成窗口后（completed 地块行
-        //   被列表日期驱逐、plots 变空）头卡按钮仍能从服务端恢复正确置灰（保留 row223 修复）。
-        Long total = detailsMapper.selectCount(
-            new LambdaQueryWrapper<PlantDetails>()
-                .eq(PlantDetails::getCropId, cropId)
-                .eq(PlantDetails::getIsPick, pickFlag));
-        if (total == null || total == 0) {
-            return false;   // 无采摘活动地块 → 不置灰
-        }
-        Long unsettled = detailsMapper.selectCount(
-            new LambdaQueryWrapper<PlantDetails>()
-                .eq(PlantDetails::getCropId, cropId)
-                .eq(PlantDetails::getIsPick, pickFlag)
-                .and(w -> w.eq(PlantDetails::getPickSettleRound, 0)
-                    .or().isNull(PlantDetails::getPickSettleRound)));
-        return unsettled != null && unsettled == 0;   // 无未结算地块 = 全部已结算 → 置灰
-    }
-
-    @Override
     public BigDecimal cropPickedTotal(Long cropId, Integer isPick) {
         if (cropId == null) {
             throw new ServiceException("作物 id 必填");
         }
-        // Σ(当前展示地块 actual_yield)：复用 listCropPlots 同口径地块集，与 mp 头卡地块卡合计、
-        //   以及列表卡 listCropTasks 三者严格同源（row204：列表与详情必须一致，只算详情页展示的地块）。
-        // row260：再并上本作物「已录入未落地块」的未结算销售量，与 listCropTasks 同步（否则列表 100、详情 0 打架）。
-        // 同样只在采摘活动渠道（is_pick=1）并入 —— 结算只落 is_pick=1 地块，普通采收视图不该看到这笔。
-        int pickFlag = isPick == null ? IS_PICK_NORMAL : isPick;
-        BigDecimal pending = pickFlag == IS_PICK_ACTIVITY
-            ? loadUnsettledPickedByCrops(List.of(cropId)).getOrDefault(cropId, BigDecimal.ZERO)
-            : BigDecimal.ZERO;
         return listCropPlots(null, cropId, isPick).stream()
             .map(v -> v.getActualYield() == null ? BigDecimal.ZERO : v.getActualYield())
-            .reduce(BigDecimal.ZERO, BigDecimal::add)
-            .add(pending);
-    }
-
-    /**
-     * 批量取各作物「已录入但还没落到地块」的采摘量（row260）。
-     *
-     * <p>= 未结算的销售流水（{@code plot_id IS NULL} 且 {@code settle_round∈{0,NULL}}）。
-     * 谓词两条缺一不可的原因见 {@code PlantActivityMapper#selectUnsettledPickedByCrops} 注释
-     * （非销售去向已即时写进 actual_yield，只按 settle_round 过滤会双算）。</p>
-     *
-     * @param cropIds 作物 id 集合；空集直接返空 map（不打库）
-     * @return {@code cropId → 未结算量}；无未结算流水的作物不在 map 内（调用方用 getOrDefault(.., ZERO)）
-     */
-    private Map<Long, BigDecimal> loadUnsettledPickedByCrops(Collection<Long> cropIds) {
-        if (cropIds == null || cropIds.isEmpty()) {
-            return Map.of();
-        }
-        Map<Long, BigDecimal> map = new HashMap<>();
-        for (Map<String, Object> row : activityMapper.selectUnsettledPickedByCrops(cropIds)) {
-            Object cid = row.get("cropId");
-            Object sum = row.get("pendingSum");
-            if (cid == null || sum == null) {
-                continue;
-            }
-            map.put(((Number) cid).longValue(), new BigDecimal(sum.toString()));
-        }
-        return map;
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     @Override
@@ -633,6 +574,15 @@ public class AppletPickServiceImpl implements IAppletPickService {
         return gross.subtract(loss).max(BigDecimal.ZERO);
     }
 
+    private static BigDecimal currentPickYield(PlantDetails detail) {
+        BigDecimal actual = detail.getActualYield();
+        BigDecimal ordinary = detail.getOrdinaryYieldBeforeActivity();
+        if (Integer.valueOf(IS_PICK_ACTIVITY).equals(detail.getIsPick()) && ordinary != null) {
+            return (actual == null ? BigDecimal.ZERO : actual).subtract(ordinary).max(BigDecimal.ZERO);
+        }
+        return actual;
+    }
+
     private List<PickTaskVo> enrichToVoList(List<PlantDetails> entities) {
         if (CollUtil.isEmpty(entities)) {
             return Collections.emptyList();
@@ -697,7 +647,7 @@ public class AppletPickServiceImpl implements IAppletPickService {
             vo.setEndHarvestdate(d.getEndHarvestdate());
             vo.setHarvestStatus(d.getHarvestStatus());
             vo.setExpectedYield(netExpectedYield(d, lossMap));
-            vo.setActualYield(d.getActualYield());
+            vo.setActualYield(currentPickYield(d));
             vo.setIsPick(d.getIsPick());
             // row223：采摘活动「录入完成/称重完成」持久标志——pick_settle_round>0 = 已结算（已录入完成）。
             //   mp 详情头卡据此从服务端恢复「采摘重量录入」按钮置灰态（重进页亦保持置灰）。

@@ -31,6 +31,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mockStatic;
@@ -227,7 +228,7 @@ class StoreDemandViewEnricherTest {
     void arrivedQuantity_backfilledFromShipment() {
         DemandManageVo shipped = row(51L, 1L, "SHIPPED");
         DemandManageVo notShipped = row(52L, 1L, "CONFIRMED");
-        when(productProductionMapper.selectArrivedQuantityByDemandIds(any()))
+        when(productProductionMapper.selectArrivedQuantityByDemandIds(eq("1001"), any()))
             .thenReturn(List.of(Map.of("demandId", 51L, "arrivedQty", 3L)));
 
         enricher.enrich(List.of(shipped, notShipped));
@@ -276,14 +277,14 @@ class StoreDemandViewEnricherTest {
         enricher.enrich(List.of(prefilled));
 
         assertThat(prefilled.getArrivedQuantity()).isEqualByComparingTo("7");
-        verify(productProductionMapper, never()).selectArrivedQuantityByDemandIds(any());
+        verify(productProductionMapper, never()).selectArrivedQuantityByDemandIds(eq("1001"), any());
     }
 
     @Test
     @DisplayName("到店量必须先于计损量填 —— enrich 一趟下来两列都在（顺序写反时计损量会读到未派生的态）")
     void arrivedQuantity_filledBeforeDamagedCount() {
         stubProducts(product(9001L, "vegetable"));
-        when(productProductionMapper.selectArrivedQuantityByDemandIds(any()))
+        when(productProductionMapper.selectArrivedQuantityByDemandIds(eq("1001"), any()))
             .thenReturn(List.of(Map.of("demandId", 71L, "arrivedQty", 2L)));
         when(productProductionService.countDamagedByDemand(anyLong())).thenReturn(1L);
 
@@ -303,6 +304,6 @@ class StoreDemandViewEnricherTest {
         enricher.enrich(List.of());
         verify(productInfoMapper, never()).selectList(any(LambdaQueryWrapper.class));
         verify(productProductionService, never()).countDamagedByDemand(anyLong());
-        verify(productProductionMapper, never()).selectArrivedQuantityByDemandIds(any());
+        verify(productProductionMapper, never()).selectArrivedQuantityByDemandIds(eq("1001"), any());
     }
 }

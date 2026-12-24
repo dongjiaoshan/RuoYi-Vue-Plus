@@ -145,6 +145,12 @@ public class ProductInfoVo implements Serializable {
     @ExcelDictFormat(dictType = "djs_yes_no")
     private Integer isBuyOut;
 
+    /** 是否允许门店下单（1=是，0=否）。 */
+    private Integer allowStoreOrder;
+
+    @ExcelProperty(value = "是否允许门店下单")
+    private String allowStoreOrderLabel;
+
     @ExcelProperty(value = "是否原材料外售", converter = DictOrRawConvert.class)
     @ExcelDictFormat(dictType = "djs_yes_no")
     private Integer isMaterialSold;
@@ -152,7 +158,7 @@ public class ProductInfoVo implements Serializable {
     /** 外购追溯码配置：关联的果蔬原材料产品 ID（V7 row100，仅详情接口回填；只含仍然有效的原材料）。 */
     private List<Long> outsourceTraceMaterialIds;
 
-    /** 外购追溯码配置：关联的果蔬原材料名称，顺序与 {@link #outsourceTraceMaterialIds} 一一对应（仅详情接口回填）。 */
+    /** 外购追溯码配置：关联的果蔬或干货原材料名称，顺序与 {@link #outsourceTraceMaterialIds} 一一对应（仅详情接口回填）。 */
     private List<String> outsourceTraceMaterialNames;
 
     @ExcelProperty(value = "备注")

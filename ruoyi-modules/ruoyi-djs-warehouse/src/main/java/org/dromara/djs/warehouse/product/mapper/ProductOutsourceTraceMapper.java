@@ -19,7 +19,7 @@ import java.util.List;
 public interface ProductOutsourceTraceMapper extends BaseMapperPlus<ProductOutsourceTrace, ProductOutsourceTrace> {
 
     /**
-     * 某外购产品配置里<b>仍然有效</b>的果蔬原材料（未删、食材、原材料、果蔬）。
+     * 某外购产品配置里<b>仍然有效</b>的自产果蔬或干货原材料。
      *
      * <p>原材料被删或改了类别后配置行还在，读侧过滤掉即可（删原料不加拦截）。停用状态不过滤。</p>
      *
@@ -29,7 +29,7 @@ public interface ProductOutsourceTraceMapper extends BaseMapperPlus<ProductOutso
     @Select("SELECT m.id AS id, m.product_name AS productName "
         + "  FROM t_warehouse_product_outsource_trace t "
         + "  JOIN t_warehouse_product_info m ON m.id = t.material_product_id AND m.tenant_id = '1001' "
-        + "   AND m.del_flag = '0' AND m.product_type = 1 AND m.product_attr = 2 AND m.belong_type = 'vegetable' "
+        + "   AND m.del_flag = '0' AND m.product_type = 1 AND m.product_attr = 2 AND m.belong_type IN ('vegetable', 'dry_good') "
         + " WHERE t.tenant_id = '1001' AND t.del_flag = '0' AND t.product_id = #{productId} "
         + " ORDER BY t.id")
     List<ProductInfo> selectValidMaterials(@Param("productId") Long productId);

@@ -35,6 +35,10 @@ public class WarehouseMonthlyRecordVo implements Serializable {
     private BigDecimal slaughterRate;
     /** 白条出品率%。 */
     private BigDecimal barYieldRate;
+    /** 截至昨日，月内出品率非空日的接收白条重之和（kg）。 */
+    private BigDecimal barYieldNumerWeight;
+    /** 截至昨日，月内出品率非空日的同批猪只出栏重之和（kg）。 */
+    private BigDecimal barYieldBaseWeight;
     /** 分割出品率%。 */
     private BigDecimal cutYieldRate;
 

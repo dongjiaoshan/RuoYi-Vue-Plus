@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.dromara.djs.store.returns.record.mapper.WarehouseReturnRecordMapper">
+
+    <sql id="returnType">COALESCE(NULLIF(r.return_type, ''), 'store')</sql>
+    <sql id="inboundUnit">COALESCE(NULLIF(TRIM(material.product_unit), ''), p.product_unit)</sql>
+
+    <sql id="returnRecords">
+        SELECT CAST(r.id AS CHAR) AS id, DATE(r.return_date) AS return_date,
+               <include refid="returnType"/> AS return_type,
+               CASE WHEN <include refid="returnType"/> = 'store' THEN CAST(r.store_id AS CHAR) END AS store_id,
+               s.store_name,
+               CASE WHEN r.return_type = 'unit' THEN r.return_unit END AS return_org_code,
+               p.belong_type AS product_category, p.product_name, p.product_spec,
+               CASE WHEN COALESCE(r.warehouse_added, 0) = 0 THEN r.return_quantity END AS return_quantity,
+               CASE WHEN COALESCE(r.warehouse_added, 0) = 0 AND r.return_quantity IS NOT NULL
+                    THEN p.product_unit END AS return_quantity_unit,
+               r.received_qty AS inbound_quantity, <include refid="inboundUnit"/> AS inbound_unit,
+               CAST(r.location_id AS CHAR) AS location_id, l.location_name,
+               r.warehouse_discard_qty AS discard_quantity,
+               CASE WHEN r.warehouse_discard_qty IS NOT NULL THEN <include refid="inboundUnit"/> END AS discard_unit
+        FROM t_store_return r
+        LEFT JOIN t_md_store s ON s.tenant_id = r.tenant_id AND s.id = r.store_id
+            AND <include refid="returnType"/> = 'store'
+        LEFT JOIN t_warehouse_product_info p ON p.tenant_id = r.tenant_id AND p.id = r.product_id
+        LEFT JOIN t_warehouse_product_info material ON material.tenant_id = p.tenant_id AND material.id = p.product_material
+        LEFT JOIN t_warehouse_location_info l ON l.tenant_id = r.tenant_id AND l.id = r.location_id
+        WHERE r.tenant_id = #{tenantId} AND r.del_flag = '0'
+          AND r.return_direction = 'store_to_warehouse' AND r.return_status = 'received'
+          AND r.received_qty > 0 AND COALESCE(r.is_discard, 0) = 0 AND r.location_id IS NOT NULL
+          AND r.return_date >= #{query.startTime} AND r.return_date &lt; #{query.endTime}
+        <if test="query.returnType != null">
+          AND <include refid="returnType"/> = #{query.returnType}
+        </if>
+        <if test="query.storeId != null">
+          AND <include refid="returnType"/> = 'store' AND r.store_id = #{query.storeId}
+        </if>
+        <if test="query.returnOrgCode != null">
+          AND r.return_type = 'unit' AND r.return_unit = #{query.returnOrgCode}
+        </if>
+        <if test="query.productCategory != null">
+          AND p.belong_type = #{query.productCategory}
+        </if>
+        ORDER BY r.return_date DESC, r.id DESC
+    </sql>
+
+    <select id="selectList" resultType="org.dromara.djs.store.returns.record.domain.vo.ReturnRecordVo">
+        <include refid="returnRecords"/>
+    </select>
+
+    <select id="selectExport" resultType="org.dromara.djs.store.returns.record.domain.vo.ReturnRecordVo">
+        <include refid="returnRecords"/>
+    </select>
+</mapper>

@@ -1,6 +1,8 @@
 package org.dromara.djs.plant.crop.mapper;
 
+import com.baomidou.mybatisplus.annotation.InterceptorIgnore;
 import org.apache.ibatis.annotations.Param;
+import org.dromara.common.tenant.helper.TenantHelper;
 import org.apache.ibatis.annotations.Select;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
 import org.dromara.djs.plant.crop.domain.CropInfo;
@@ -26,6 +28,27 @@ import java.util.List;
  * @since PLT-MD-001
  */
 public interface CropInfoMapper extends BaseMapperPlus<CropInfo, CropInfoVo> {
+
+    static String pickTenant() {
+        String tenant = TenantHelper.getTenantId();
+        return tenant == null || tenant.isBlank() ? "1001" : tenant;
+    }
+
+    /** 开始、完成、改活动标记和录入都先锁作物，再锁明细。 */
+    default void lockForPick(Long cropId) {
+        if (cropId != null) {
+            selectPickCropForUpdate(pickTenant(), cropId);
+        }
+    }
+
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+        SELECT id FROM t_plant_crop_info
+         WHERE tenant_id = #{tenantId} AND id = #{cropId} AND del_flag = '0'
+         FOR UPDATE
+        """)
+    Long selectPickCropForUpdate(@Param("tenantId") String tenantId, @Param("cropId") Long cropId);
+
 
     /**
      * 按 crop_id 批量聚合种植记录派生统计（历史种植次数 / 平均亩产 / 最大亩产）。

@@ -17,6 +17,7 @@ import org.dromara.common.mybatis.core.page.TableDataInfo;
 import org.dromara.djs.common.base.DjsBaseServiceImpl;
 import org.dromara.djs.plant.farm.domain.query.FarmRecordsQuery;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.farm.service.IFarmRecordsService;
 import org.dromara.djs.plant.perf.domain.PlantWorkPerformance;
 import org.dromara.djs.plant.perf.domain.query.PlantWorkPerformanceQuery;
@@ -145,8 +146,10 @@ public class PlantWorkPerformanceServiceImpl
         baseMapper.update(null, clearWrapper);
 
         // 2. 聚合该月 班组 × 作物 × 产品 采摘总量（毛菜处理过磅 + 采摘活动平摊，row12 / V6 row20）
-        List<PerfAggRow> rawRows = baseMapper.aggregateByMonth(statMonth);
-        if (rawRows.isEmpty() && baseMapper.selectActivityAggByMonth(statMonth).isEmpty()) {
+        List<PerfAggRow> rawRows = new ArrayList<>(baseMapper.aggregateByMonth(statMonth));
+        rawRows.addAll(baseMapper.selectAllocatedActivityAggByMonth(statMonth));
+        List<PerfActivityAggRow> historicalActivities = baseMapper.selectActivityAggByMonth(statMonth);
+        if (rawRows.isEmpty() && historicalActivities.isEmpty()) {
             return 0;
         }
         // ⚠️ 产品归属必须在合并**之前**定下来：存量过磅流水 productId 有值、采摘活动没有产品维度，
@@ -154,7 +157,7 @@ public class PlantWorkPerformanceServiceImpl
         // 最后却双双落成同一个 productId → 同一「班组 × 作物 × 产品」被拆成两行（金额总额对、明细多行）。
         Set<Long> cropIds = Stream.concat(
                 rawRows.stream().map(PerfAggRow::getCropId),
-                baseMapper.selectActivityAggByMonth(statMonth).stream().map(PerfActivityAggRow::getCropId))
+                historicalActivities.stream().map(PerfActivityAggRow::getCropId))
             .filter(Objects::nonNull)
             .collect(Collectors.toCollection(HashSet::new));
         Map<Long, Long> primaryProductMap = loadPrimaryProducts(cropIds);
@@ -166,7 +169,7 @@ public class PlantWorkPerformanceServiceImpl
                 r.setPerfPercent(DEFAULT_PERF_PERCENT);
             }
         });
-        List<PerfAggRow> aggRows = mergeActivityShares(rawRows, statMonth, primaryProductMap);
+        List<PerfAggRow> aggRows = mergeActivityShares(rawRows, historicalActivities, statMonth, primaryProductMap);
         if (aggRows.isEmpty()) {
             return 0;
         }
@@ -242,6 +245,10 @@ public class PlantWorkPerformanceServiceImpl
         farmQuery.setFarmDateEnd(month.atEndOfMonth());
         List<PerfDetailFarmExportVo> farmRows = new ArrayList<>();
         for (FarmRecordsVo record : farmRecordsService.queryList(farmQuery)) {
+            if (FarmLifecycleRecordService.SOWING.equals(record.getFarmType())
+                || FarmLifecycleRecordService.isPlantingType(record.getFarmType())) {
+                continue;
+            }
             PerfDetailFarmExportVo vo = new PerfDetailFarmExportVo();
             vo.setRecordNo(record.getRecordNo());
             vo.setFarmType(record.getFarmType());
@@ -279,19 +286,17 @@ public class PlantWorkPerformanceServiceImpl
      * 该 (plot,crop) 无直接班组时才兜底地块采收班组（{@code role='harvest'}）。修复原逻辑「活动直接指定
      * 班组、但地块无 harvest 明细的整条活动量被跳过丢失」。两处都无班组归属才跳过（无法计入班组绩效）。</p>
      */
-    private List<PerfAggRow> mergeActivityShares(List<PerfAggRow> aggRows, String statMonth,
+    private List<PerfAggRow> mergeActivityShares(List<PerfAggRow> aggRows, List<PerfActivityAggRow> actRows,
+                                                 String statMonth,
                                                  Map<Long, Long> primaryProductMap) {
-        List<PerfActivityAggRow> actRows = baseMapper.selectActivityAggByMonth(statMonth);
-        if (actRows.isEmpty()) {
-            return aggRows;
-        }
         Set<Long> plotIds = actRows.stream()
             .map(PerfActivityAggRow::getPlotId)
             .filter(Objects::nonNull)
             .collect(Collectors.toCollection(HashSet::new));
         // (plotId:cropId) -> 活动自身直接指定班组集合（首选）
         Map<String, Set<Long>> activityTeamsByPlotCrop = new HashMap<>();
-        for (PlotCropTeamRow r : baseMapper.selectActivityDirectTeamsByMonth(statMonth)) {
+        for (PlotCropTeamRow r : actRows.isEmpty() ? List.<PlotCropTeamRow>of()
+            : baseMapper.selectActivityDirectTeamsByMonth(statMonth)) {
             activityTeamsByPlotCrop.computeIfAbsent(r.getPlotId() + ":" + r.getCropId(), k -> new LinkedHashSet<>())
                 .add(r.getTeamId());
         }
@@ -309,7 +314,11 @@ public class PlantWorkPerformanceServiceImpl
         // 合并容器：既有过磅行按 (teamId:cropId:productId:perfPercent) 建索引
         Map<String, PerfAggRow> merged = new LinkedHashMap<>();
         for (PerfAggRow row : aggRows) {
-            merged.put(mergeKey(row.getTeamId(), row.getCropId(), row.getProductId(), row.getPerfPercent()), row);
+            String key = mergeKey(row.getTeamId(), row.getCropId(), row.getProductId(), row.getPerfPercent());
+            merged.merge(key, row, (total, incoming) -> {
+                total.setPickWeight(total.getPickWeight().add(incoming.getPickWeight()));
+                return total;
+            });
         }
         for (PerfActivityAggRow act : actRows) {
             String plotCropKey = act.getPlotId() + ":" + act.getCropId();

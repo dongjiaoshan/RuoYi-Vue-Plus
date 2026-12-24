@@ -694,17 +694,17 @@ class ProductProductionServiceImplTest {
         verify(productionMapper,never()).insert(any(ProductProduction.class));
     }
 
-    @Test void cutStorePackAcceptsFutureDemandAndDeductsTheSameRow() {
-        var bo=cutStorePack("0.510",false);
-        when(locationInfoMapper.selectById(90001L)).thenReturn(sampleLocation());
-        when(productionMapper.insert(any(ProductProduction.class))).thenAnswer(inv->{((ProductProduction)inv.getArgument(0)).setId(801L);return 1;});
-        when(demandManageMapper.incrementShipped(eq(77L),any(),any())).thenReturn(1);
-        assertThat(service.submitCutStorePack(bo)).isEqualTo(801L);
-        verify(demandManageMapper).incrementShipped(eq(77L),any(),eq(new BigDecimal("0.500")));
+    @Test void cutStorePackRejectsFutureOnlyDemandForKgAndPortions() {
+        var bo = cutStorePack("0.510", false);
+        assertThatThrownBy(() -> service.submitCutStorePack(bo)).hasMessageContaining("今日的未满足需求");
+        productInfoMapper.selectById(60010L).setProductUnit("份");
+        assertThatThrownBy(() -> service.submitCutStorePack(bo)).hasMessageContaining("今日的未满足需求");
+        verify(productionMapper, never()).insert(any(ProductProduction.class));
+        verify(demandManageMapper, never()).incrementShipped(anyLong(), any(), any());
     }
 
-    @Test void cutStoreKgDeductsTodayAndPartiallyPackedFutureDemandTogether() {
-        var bo = cutStorePack("3.000", true);
+    @Test void cutStoreKgDeductsOnlyTodayEvenWithPartiallyPackedFutureDemand() {
+        var bo = cutStorePack("1.000", true);
         var today = demandManageMapper.selectUncompletedDemands(60010L, 7L).getFirst();
         today.setDemandQuantity(new BigDecimal("1.000"));
         var future = new org.dromara.djs.warehouse.demand.domain.DemandManage();
@@ -723,17 +723,16 @@ class ProductProductionServiceImplTest {
         assertThat(service.submitCutStorePack(bo)).isEqualTo(801L);
 
         verify(demandManageMapper).incrementShipped(eq(77L), any(), eq(new BigDecimal("1.000")));
-        verify(demandManageMapper).incrementShipped(eq(78L), any(), eq(new BigDecimal("2.000")));
+        verify(demandManageMapper, never()).incrementShipped(eq(78L), any(), any());
         var saved = ArgumentCaptor.forClass(ProductProduction.class);
-        verify(productionMapper, times(2)).insert(saved.capture());
-        assertThat(saved.getAllValues()).extracting(ProductProduction::getProductWeight)
-            .containsExactly(new BigDecimal("1.000"), new BigDecimal("2.000"));
+        verify(productionMapper).insert(saved.capture());
+        assertThat(saved.getValue().getProductWeight()).isEqualByComparingTo("1.000");
     }
 
     @Test void cutStorePackRejectsPastOnlyAndWrongMaterialBeforeWriting() {
         var bo=cutStorePack("0.510",false);
         demandManageMapper.selectUncompletedDemands(60010L,7L).getFirst().setDemandDate(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).minusDays(1));
-        assertThatThrownBy(() -> service.submitCutStorePack(bo)).hasMessageContaining("今日及以后");
+        assertThatThrownBy(() -> service.submitCutStorePack(bo)).hasMessageContaining("今日的未满足需求");
         var invalid=cutStorePack("0.510",true); var p=productInfoMapper.selectById(60010L); p.setProductMaterial(999L);
         assertThatThrownBy(() -> service.submitCutStorePack(invalid)).hasMessageContaining("不支持");
         verify(productionMapper,never()).insert(any(ProductProduction.class));

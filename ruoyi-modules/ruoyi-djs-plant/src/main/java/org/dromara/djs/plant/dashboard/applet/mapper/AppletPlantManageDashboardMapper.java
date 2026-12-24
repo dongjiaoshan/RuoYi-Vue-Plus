@@ -351,7 +351,8 @@ public interface AppletPlantManageDashboardMapper {
      * 采摘记录分页（已实际开始采摘的明细，{@code begin_harvestdate IS NOT NULL}）。
      *
      * <p>"员工"口径 = 采摘班组名（JOIN {@code t_plant_work_team} on {@code harvest_by}）。
-     * pickType 来自 {@code is_pick}（1=活动 / 2=基地），label 在 service 翻中文。重量取 {@code actual_yield}（kg）。
+     * pickType 来自 {@code is_pick}（1=活动 / 2=基地），label 在 service 翻中文。
+     * 采摘中的普通地块转为活动后，按切换时冻结的普通重量拆成基地记录与活动记录，各自使用对应开始日期。
      * 月份 / 作物 / 采摘类型可选过滤。</p>
      *
      * @param page     MP 分页对象
@@ -363,28 +364,49 @@ public interface AppletPlantManageDashboardMapper {
      * @return 采摘记录分页
      */
     @Select("<script>"
-        + "SELECT d.begin_harvestdate AS date, "
+        + "SELECT d.record_date       AS date, "
         + "       d.is_pick           AS isPick, "
         + "       c.crop_name         AS cropName, "
         + "       p.plot_code         AS plotCode, "
-        + "       d.actual_yield      AS weightKg, "
+        + "       d.pick_weight       AS weightKg, "
         + "       COALESCE((SELECT GROUP_CONCAT(wt.team_name ORDER BY wt.id SEPARATOR ',') "
+        + "                   FROM t_farm_records_team frt "
+        + "                   JOIN t_plant_work_team wt ON wt.id = frt.team_id AND wt.del_flag = '0' "
+        + "                  WHERE frt.record_id = ordinary_start.id AND frt.del_flag = '0'), "
+        + "                ordinary_team.team_name, "
+        + "                (SELECT GROUP_CONCAT(wt.team_name ORDER BY wt.id SEPARATOR ',') "
         + "                   FROM t_plant_details_team dtj "
         + "                   JOIN t_plant_work_team wt ON wt.id = dtj.team_id AND wt.del_flag = '0' "
         + "                  WHERE dtj.detail_id = d.id AND dtj.role = 'harvest' AND dtj.del_flag = '0'), "
         + "                t.team_name) AS employee "
-        + "  FROM t_plant_plant_details d "
+        + "  FROM ( "
+        + "        SELECT id, crop_id, plot_id, harvest_by, is_pick, tenant_id, activity_switched_at, "
+        + "               CASE WHEN activity_switched_at IS NULL THEN begin_harvestdate ELSE DATE(activity_switched_at) END AS record_date, "
+        + "               CASE WHEN activity_switched_at IS NULL THEN actual_yield "
+        + "                    ELSE GREATEST(COALESCE(actual_yield, 0) - COALESCE(ordinary_yield_before_activity, 0), 0) END AS pick_weight "
+        + "          FROM t_plant_plant_details "
+        + "         WHERE tenant_id = #{tenantId} AND del_flag = '0' AND begin_harvestdate IS NOT NULL "
+        + "        UNION ALL "
+        + "        SELECT id, crop_id, plot_id, harvest_by, 2 AS is_pick, tenant_id, activity_switched_at, begin_harvestdate AS record_date, "
+        + "               COALESCE(ordinary_yield_before_activity, 0) AS pick_weight "
+        + "          FROM t_plant_plant_details "
+        + "         WHERE tenant_id = #{tenantId} AND del_flag = '0' AND begin_harvestdate IS NOT NULL AND activity_switched_at IS NOT NULL "
+        + "       ) d "
         + "  LEFT JOIN t_plant_crop_info c  ON c.id = d.crop_id    AND c.del_flag = '0' "
         + "  LEFT JOIN t_plant_plot_info p  ON p.id = d.plot_id    AND p.del_flag = '0' "
         + "  LEFT JOIN t_plant_work_team t  ON t.id = d.harvest_by AND t.del_flag = '0' "
-        + " WHERE d.tenant_id = #{tenantId} "
-        + "   AND d.del_flag = '0' "
-        + "   AND d.begin_harvestdate IS NOT NULL "
-        + "   <if test='month != null'> AND MONTH(d.begin_harvestdate) = #{month} </if>"
+        + "  LEFT JOIN t_plant_farm_records ordinary_start ON ordinary_start.id = ( "
+        + "        SELECT f.id FROM t_plant_farm_records f "
+        + "         WHERE d.is_pick = 2 AND d.activity_switched_at IS NOT NULL AND f.plant_detail_id = d.id "
+        + "           AND f.tenant_id = d.tenant_id AND f.del_flag = '0' AND f.farm_type = 'harvest_start' "
+        + "           AND f.create_time &lt;= d.activity_switched_at ORDER BY f.create_time, f.id LIMIT 1) "
+        + "  LEFT JOIN t_plant_work_team ordinary_team ON ordinary_team.id = ordinary_start.farm_by AND ordinary_team.del_flag = '0' "
+        + " WHERE 1 = 1 "
+        + "   <if test='month != null'> AND MONTH(d.record_date) = #{month} </if>"
         + "   <if test='cropId != null'> AND d.crop_id = #{cropId} </if>"
         + "   <if test='pickType != null'> AND d.is_pick = #{pickType} </if>"
-        + "   <if test='year != null'> AND YEAR(d.begin_harvestdate) = #{year} </if>"
-        + " ORDER BY d.begin_harvestdate DESC, d.id DESC "
+        + "   <if test='year != null'> AND YEAR(d.record_date) = #{year} </if>"
+        + " ORDER BY d.record_date DESC, d.id DESC, d.is_pick DESC "
         + "</script>")
     IPage<PickRecordRow> selectPickRecordsPage(IPage<PickRecordRow> page,
                                                @Param("tenantId") String tenantId,

@@ -1,6 +1,8 @@
 package org.dromara.djs.plant.pick.service.impl;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import lombok.RequiredArgsConstructor;
+import org.dromara.djs.plant.pick.domain.vo.PickActivityDetailVo;
 import lombok.extern.slf4j.Slf4j;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.mybatis.core.page.TableDataInfo;
@@ -11,6 +13,7 @@ import org.dromara.djs.plant.pick.mapper.PickActivityMapper;
 import org.dromara.djs.plant.pick.service.IPickActivityService;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -45,6 +48,18 @@ public class PickActivityServiceImpl implements IPickActivityService {
     public List<PickActivityVo> queryList(PickActivityQuery query) {
         PickActivityQuery q = query == null ? new PickActivityQuery() : query;
         return activityMapper.selectDailyReport(currentTenantSafe(), q.getCropName(), q.getBeginDate(), q.getEndDate());
+    }
+
+    @Override
+    public TableDataInfo<PickActivityDetailVo> queryDetailPage(Long cropId, LocalDate activityDate, PageQuery pageQuery) {
+        IPage<PickActivityDetailVo> page = pageQuery.build();
+        List<PickActivityDetailVo> rows = activityMapper.selectDetails(page, currentTenantSafe(), cropId, activityDate);
+        return new TableDataInfo<>(rows, page.getTotal());
+    }
+
+    @Override
+    public List<PickActivityDetailVo> queryDetails(Long cropId, LocalDate activityDate) {
+        return activityMapper.selectDetails(null, currentTenantSafe(), cropId, activityDate);
     }
 
     private String currentTenantSafe() {

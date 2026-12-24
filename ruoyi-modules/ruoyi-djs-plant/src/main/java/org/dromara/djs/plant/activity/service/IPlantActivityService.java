@@ -3,50 +3,21 @@ package org.dromara.djs.plant.activity.service;
 import org.dromara.djs.plant.activity.domain.PlantActivity;
 import org.dromara.djs.plant.activity.domain.bo.PickActivityRecordBo;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
-/**
- * 采摘活动 Service（FIX-PLT-HARVEST-ACTIVITY-001 + DENGBO-R4 采摘去向）。
- *
- * <p>采摘重量流水读写基建：</p>
- * <ul>
- *   <li>{@link #recordPickActivity}：采摘去向录入入口（DENGBO-R4 决策 A，per-event + 去向 + 产量分摊）</li>
- *   <li>{@link #listRecords}：mp 采摘活动记录列表（倒序）</li>
- * </ul>
- *
- * @author djs
- * @since FIX-PLT-HARVEST-ACTIVITY-001
- */
 public interface IPlantActivityService {
 
-    /**
-     * 采摘去向录入（DENGBO-R4 决策 A 主入口）。
-     *
-     * <p>同事务：</p>
-     * <ol>
-     *   <li>INSERT 一行 {@code t_plant_plant_activity}（per-event，携带去向 + 地块 + 产品 + 记录人）</li>
-     *   <li>非销售去向：累加所选地块 {@code plant_details.actual_yield += pickWeight}</li>
-     *   <li>销售去向：不在此分摊（plot_id 为空），结算时平均分摊到活动地块（由地块完成结算触发）</li>
-     * </ol>
-     *
-     * <p>跨模块仓库入账（入库/月台/损耗/饲喂）由编排方（mp 采摘去向端点，在 warehouse 模块）
-     * 调用 {@code IVegetableHandleService.recordPickDestination} 完成 —— plant 不反向依赖 warehouse。</p>
-     *
-     * @param bo 采摘去向录入入参
-     * @return 新 activity 行 id
-     */
+    /** 写原始活动、班组和地块分摊，加入调用方的入库事务。 */
     Long recordPickActivity(PickActivityRecordBo bo);
 
-    /**
-     * DENGBO-R24「录入完成」结算：把当前批次未结算销售量按地块均分到当前批次全部已采摘完成地块的
-     * actual_yield（3 位小数、尾差进最后一块），并把本批次销售流水与地块标记 settle_round=N。
-     * 前置：当前批次全部地块须采摘完成，否则抛异常。
-     *
-     * @param cropId 作物 id
-     */
-    void settlePickActivity(Long cropId);
+    List<PickPlot> listPickPlots(Long cropId);
+
+    /** 采摘完成后收口活动地块的仓库入库，不改变采摘产量、库存或农事记录。 */
+    Long finishActivityIntake(Long detailId);
+
+    record PickPlot(Long detailId, Long plotId, String plotCode) {
+    }
 
     /**
      * 采摘活动记录列表（mp 采摘活动记录，按采摘日期倒序）。

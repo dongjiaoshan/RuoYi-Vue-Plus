@@ -42,7 +42,7 @@ import java.util.List;
  * <p>路径前缀 {@code /djs/applet/plant/farm/}；7 端点：</p>
  * <ul>
  *   <li>POST submit/empty       空地阶段（翻耕 / 整地 / 施肥）</li>
- *   <li>POST submit/grow        生长阶段 6 类（水肥 / 浇灌 / 除草 / 病虫防治 / 整枝绑蔓 / 采摘活动）</li>
+ *   <li>POST submit/grow        生长阶段 6 类（水肥 / 浇灌 / 除草 / 生物防治 / 整枝绑蔓 / 采摘活动）</li>
  *   <li>POST submit/disaster    灾害（独立画布；触发 plant_details.loss_yield 累加）</li>
  *   <li>POST submit/transplant  移栽（独立画布；transplant_percent ≤60）</li>
  *   <li>POST submit/rotation    退茬（触发 plot_info.plot_status=1 + plant_details completed）</li>

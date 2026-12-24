@@ -3,6 +3,7 @@ package org.dromara.djs.plant.farm.mapper;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
 import org.dromara.djs.plant.farm.domain.FarmRecordsTeam;
 
@@ -41,4 +42,7 @@ public interface FarmRecordsTeamMapper extends BaseMapperPlus<FarmRecordsTeam, F
      */
     @Delete("DELETE FROM t_farm_records_team WHERE record_id = #{recordId}")
     int physicalDeleteByRecordId(@Param("recordId") Long recordId);
+
+    @Update("UPDATE t_farm_records_team SET del_flag = '1' WHERE record_id = #{recordId} AND del_flag = '0'")
+    int softDeleteByRecordId(@Param("recordId") Long recordId);
 }

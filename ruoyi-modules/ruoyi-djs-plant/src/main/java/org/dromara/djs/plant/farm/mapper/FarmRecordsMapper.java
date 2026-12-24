@@ -3,6 +3,7 @@ package org.dromara.djs.plant.farm.mapper;
 import com.baomidou.mybatisplus.annotation.InterceptorIgnore;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
 import org.dromara.djs.plant.farm.domain.FarmRecords;
 import org.dromara.djs.plant.farm.domain.vo.FarmRecordsVo;
@@ -17,18 +18,6 @@ import java.util.Map;
  * @since PLT-WORK-001
  */
 public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecordsVo> {
-
-    /**
-     * 取当日已生成 record_no 中序号最大值（用于 inline 业务码生成）。
-     *
-     * <p>format: {@code FRyyyyMMddNNNN}（NNNN 4 位序号）。本 mapper 直接取最大 record_no 字符串，
-     * 由 service 层提取后 4 位 + 1 拼下一个号。MySQL 字典排序对固定长度数字串正确。</p>
-     *
-     * @param prefix 期望 {@code FRyyyyMMdd}（service 拼好传入）
-     * @return 当日最大 record_no；当日 0 行时返 null
-     */
-    @Select("SELECT MAX(record_no) FROM t_plant_farm_records WHERE tenant_id = #{tenantId} AND record_no LIKE CONCAT(#{prefix}, '%')")
-    String selectMaxRecordNoByPrefix(@Param("tenantId") String tenantId, @Param("prefix") String prefix);
 
     /**
      * 按作物 + 农事类型聚合每个地块的「上次同类农事日期」（FIX-PLT-MP-WORK-BATCH-001 #2 多选页用）。
@@ -280,6 +269,7 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
              WHERE del_flag = '0'
                AND tenant_id = '1001'
                AND farm_by IS NOT NULL
+               AND farm_type NOT IN ('sowing', 'planting', 'transplanting')
                AND plot_id IN
                <foreach collection="plotIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
           ) t
@@ -292,7 +282,7 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
      * 按 farm_type 聚合「当日已处理地块去重数」（FIX-PLT-MP-TILL-001 P7 dispatchSummary）。
      *
      * <p>{@code COUNT(DISTINCT plot_id) WHERE farm_date=今日 GROUP BY farm_type}——同地块当日多次记录
-     * 仍算 1 块（邓博真机定义）。12 工种统一去重，不特判 tillage。缺的工种 service 端补 0。</p>
+     * 仍算 1 块（邓博真机定义）。采摘活动的计数单独查询，缺的工种由 service 端补 0。</p>
      *
      * @param farmDate 今日（service 传入）
      * @return 每行 {@code {farmType, plotCount}}（当日 0 记录的工种不在结果中，service 补 0）
@@ -306,6 +296,21 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
          GROUP BY farm_type
         """)
     List<Map<String, Object>> selectTodayProcessedPlotCount(@Param("farmDate") java.time.LocalDate farmDate);
+
+    /** 当日发生过采摘开始或完成的活动地块数。 */
+    @Select("""
+        SELECT COUNT(DISTINCT f.plot_id)
+          FROM t_plant_farm_records f
+          JOIN t_plant_plant_details d ON d.id = f.plant_detail_id
+             AND d.tenant_id = f.tenant_id AND d.del_flag = '0' AND d.is_pick = 1
+         WHERE f.del_flag = '0'
+           AND f.tenant_id = '1001'
+           AND f.farm_date = #{farmDate}
+           AND f.farm_type IN ('harvest_start', 'harvest_end')
+           AND (d.activity_switched_at IS NULL
+                OR (f.farm_type = 'harvest_end' AND f.create_time >= d.activity_switched_at))
+        """)
+    int countTodayPickActivityPlots(@Param("farmDate") java.time.LocalDate farmDate);
 
     /**
      * 生长类工种「作物目标卡」聚合（FIX-PLT-MP-CROPSEL-001）。
@@ -512,4 +517,13 @@ public interface FarmRecordsMapper extends BaseMapperPlus<FarmRecords, FarmRecor
          ORDER BY z.zone_name ASC
         """)
     List<Map<String, Object>> selectCropZoneCountsForRotation();
+
+    /** 只写备注，在并发人工更正时保留本轮读取后发生的改动。 */
+    @Update("""
+        UPDATE t_plant_farm_records SET remark = #{remark}
+        WHERE tenant_id = #{tenantId} AND id = #{id} AND del_flag = '0'
+          AND farm_type = 'harvest_start' AND CAST(remark AS BINARY) <=> CAST(#{previous} AS BINARY)
+        """)
+    int updateFirstHarvestRemark(@Param("tenantId") String tenantId, @Param("id") Long id,
+                                 @Param("previous") String previous, @Param("remark") String remark);
 }

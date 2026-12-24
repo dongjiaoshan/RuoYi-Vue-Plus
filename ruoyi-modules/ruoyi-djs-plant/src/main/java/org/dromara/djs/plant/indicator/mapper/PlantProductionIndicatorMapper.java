@@ -33,6 +33,7 @@ public interface PlantProductionIndicatorMapper {
             harvest_dock_unmatched_count,
             idle_plot_count, idle_area, in_field_area, in_field_crop_count,
             in_field_plot_count, total_plot_count, overdue_harvest_plot_count, pending_rotation_plot_count,
+            pending_harvest_processing_plot_count,
             create_time, update_time
         ) VALUES (
             #{id}, #{row.statDate}, #{row.plantedArea}, #{row.plantedCropCount},
@@ -47,6 +48,7 @@ public interface PlantProductionIndicatorMapper {
             #{row.inFieldArea,jdbcType=DECIMAL}, #{row.inFieldCropCount,jdbcType=INTEGER},
             #{row.inFieldPlotCount,jdbcType=INTEGER}, #{row.totalPlotCount,jdbcType=INTEGER},
             #{row.overdueHarvestPlotCount,jdbcType=INTEGER}, #{row.pendingRotationPlotCount,jdbcType=INTEGER},
+            #{row.pendingHarvestProcessingPlotCount,jdbcType=INTEGER},
             NOW(), NOW()
         )
         ON DUPLICATE KEY UPDATE
@@ -76,6 +78,7 @@ public interface PlantProductionIndicatorMapper {
             total_plot_count = #{row.totalPlotCount,jdbcType=INTEGER},
             overdue_harvest_plot_count = #{row.overdueHarvestPlotCount,jdbcType=INTEGER},
             pending_rotation_plot_count = #{row.pendingRotationPlotCount,jdbcType=INTEGER},
+            pending_harvest_processing_plot_count = #{row.pendingHarvestProcessingPlotCount,jdbcType=INTEGER},
             update_time = NOW()
         """)
     void upsertDaily(@Param("id") long id, @Param("row") Daily row);
@@ -89,7 +92,8 @@ public interface PlantProductionIndicatorMapper {
             rotation_unmatched_count, disaster_plot_count, harvest_performance_per_person_estimate,
             harvest_dock_unmatched_count,
             idle_plot_count, idle_area, in_field_area, in_field_crop_count,
-            in_field_plot_count, total_plot_count, overdue_harvest_plot_count, pending_rotation_plot_count
+            in_field_plot_count, total_plot_count, overdue_harvest_plot_count, pending_rotation_plot_count,
+            pending_harvest_processing_plot_count
           FROM t_plant_production_indicator_daily
          WHERE tenant_id = #{tenantId} AND del_flag = '0' AND del_unique = 0
            AND stat_date BETWEEN #{from} AND #{to}

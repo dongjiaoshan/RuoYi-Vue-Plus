@@ -16,11 +16,13 @@ import org.dromara.djs.plant.indicator.domain.ProductionIndicator.Report;
 import org.dromara.djs.plant.indicator.mapper.PlantExportMapper;
 import org.dromara.djs.plant.indicator.mapper.PlantExportMapper.DayWeight;
 import org.dromara.djs.plant.indicator.mapper.PlantPlotSnapshotMapper.PickingTotals;
+import org.dromara.djs.plant.indicator.mapper.ProductionIndicatorSourceMapper;
 import org.dromara.djs.plant.indicator.service.PlotSnapshotService;
 import org.dromara.djs.plant.indicator.service.ProductionIndicatorService;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -45,6 +47,7 @@ public class PlantIndicatorExportProvider implements IndicatorExportProvider {
     private final ProductionIndicatorService indicatorService;
     private final PlotSnapshotService snapshotService;
     private final PlantExportMapper exportMapper;
+    private final ProductionIndicatorSourceMapper sourceMapper;
 
     @Override
     public String domain() {
@@ -80,6 +83,12 @@ public class PlantIndicatorExportProvider implements IndicatorExportProvider {
         NavigableMap<LocalDate, PickingTotals> picking = snapshotService.pickingTotals(currentTenant(), start, end);
         NavigableMap<LocalDate, Daily> dailyByDate = new TreeMap<>(days);
 
+        Map<LocalDate, BigDecimal> pickPerformance = new HashMap<>();
+        if (query.granularity() == ExportGranularity.DAY) {
+            sourceMapper.selectDailyPerformance(currentTenant(), start, end.plusDays(1))
+                .forEach(row -> pickPerformance.merge(row.date(), row.amount(), BigDecimal::add));
+        }
+
         List<IndicatorExportRow> rows = new ArrayList<>();
         for (Period period : periods) {
             Map<String, Object> values = switch (query.granularity()) {
@@ -100,6 +109,11 @@ public class PlantIndicatorExportProvider implements IndicatorExportProvider {
                     values.put("x.inFieldCropCountEnd", lastDay.getValue().inFieldCropCount());
                 }
             }
+            // 采摘绩效总额（D-0245）：与人均采摘绩效同一来源，日表还没算到的日子留空。
+            if (query.granularity() == ExportGranularity.DAY && days.containsKey(period.start())) {
+                values.put("x.pickPerformanceAmount",
+                    pickPerformance.getOrDefault(period.start(), BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP));
+            }
             rows.add(new IndicatorExportRow(period.label(), null, values));
         }
         return rows;
@@ -109,6 +123,7 @@ public class PlantIndicatorExportProvider implements IndicatorExportProvider {
     public List<String> dataNotes(IndicatorExportQuery query) {
         return List.of(
             "空闲、在田、待退茬、超期、可采摘等地块状态按每天 23:50 收工记录，从系统开始记录那天起才有数，之前为空；月、年取期末那天。",
+            "未处理完成地块数同样按每天收工状态统计，在该指标开始采集前的历史日期为空。",
             "部分种植明细的预计产量填的是 100、300 等占位值，产量达成率和计划量会因此偏离实际。",
             "人均采摘绩效按班组成员数计算，系统没有出勤记录。");
     }

@@ -38,6 +38,9 @@ public class CropInfoVo implements Serializable {
     @ExcelProperty(value = "作物名称")
     private String cropName;
 
+    /** 是否需要移栽：1 是，0 否。 */
+    private Integer needsTransplant;
+
     private String cropImagePreview;
     private String cropImageUrl;
 

@@ -44,6 +44,15 @@ public interface CropProductMapper extends BaseMapperPlus<CropProduct, CropProdu
         """)
     List<CropProductVo> selectByCropIds(@Param("cropIds") Collection<Long> cropIds);
 
+    /** 查询配置了该产品的所有作物。 */
+    @Select("""
+        SELECT DISTINCT crop_id
+          FROM t_plant_crop_product
+         WHERE tenant_id = #{tenantId} AND del_flag = '0' AND product_id = #{productId}
+         ORDER BY crop_id
+        """)
+    List<Long> selectCropIdsByProductId(@Param("tenantId") String tenantId, @Param("productId") Long productId);
+
     /**
      * 产品是否存在且未删（配置前置校验）。
      *

@@ -12,6 +12,11 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.djs.common.image.service.ImageUrlResolver;
 import org.dromara.djs.plant.activity.service.IPlantActivityService;
+import org.dromara.djs.common.mapper.DjsUserExtMapper;
+import org.dromara.djs.common.encoder.BizCodeType;
+import org.dromara.djs.common.encoder.IBizCodeGenerator;
+import org.dromara.djs.plant.farm.service.FarmRecordFields;
+import org.dromara.djs.plant.farm.service.FarmLifecycleRecordService;
 import org.dromara.djs.plant.crop.domain.CropInfo;
 import org.dromara.djs.plant.crop.mapper.CropInfoMapper;
 import org.dromara.djs.plant.farm.domain.vo.CropZoneCountVo;
@@ -58,6 +63,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -115,6 +121,12 @@ class FarmRecordsServiceImplTest {
     @Mock
     private org.dromara.djs.plant.plan.service.IPlantPlanService plantPlanService;
 
+    @Mock
+    private DjsUserExtMapper users;
+
+    @Mock
+    private IBizCodeGenerator codes;
+
     private FarmRecordsServiceImpl service;
 
     /**
@@ -134,9 +146,12 @@ class FarmRecordsServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new FarmRecordsServiceImpl(baseMapper, plotInfoMapper, plotZoneMapper, cropInfoMapper, plantDetailsMapper, teamMapper, peopleMapper, imageUrlResolver, plantActivityService, teamLinkService, plantPlanService, idleIntervals);
-        // mocking selectMaxRecordNoByPrefix 返 null（当日尚无序号）→ next=1
-        when(baseMapper.selectMaxRecordNoByPrefix(any(), any())).thenReturn(null);
+        var fields = new FarmRecordFields(codes, plotInfoMapper, cropInfoMapper);
+        service = new FarmRecordsServiceImpl(baseMapper, plotInfoMapper, plotZoneMapper, cropInfoMapper, plantDetailsMapper, teamMapper, peopleMapper, imageUrlResolver, plantActivityService, teamLinkService, plantPlanService, idleIntervals,
+            fields, new FarmLifecycleRecordService(baseMapper, fields, teamLinkService), users);
+        when(codes.generate(BizCodeType.FARM_RECORD_NO, Map.of())).thenReturn("FR202606100001");
+        when(codes.generateBatch(eq(BizCodeType.FARM_RECORD_NO), eq(Map.of()), anyInt()))
+            .thenAnswer(call -> List.of("FR202606100001", "FR202606100002").subList(0, call.<Integer>getArgument(2)));
         // mocking plot / crop 落库快照（plot_type / crop_name 冗余）
         PlotInfo plot = new PlotInfo();
         plot.setId(1L);
@@ -513,7 +528,11 @@ class FarmRecordsServiceImplTest {
         int count = service.submitGrowBatch(bo);
         assertThat(count).isEqualTo(2);
 
-        verify(baseMapper, times(2)).insert(any(FarmRecords.class));
+        var inserted = ArgumentCaptor.forClass(FarmRecords.class);
+        verify(codes).generateBatch(BizCodeType.FARM_RECORD_NO, Map.of(), 2);
+        verify(baseMapper, times(2)).insert(inserted.capture());
+        assertThat(inserted.getAllValues()).extracting(FarmRecords::getRecordNo)
+            .containsExactly("FR202606100001", "FR202606100002");
         // 非退茬：不触发地块状态回归 / 明细完结
         verify(plotInfoMapper, never()).updateById(any(PlotInfo.class));
         verify(plantDetailsMapper, never()).update(isNull(), any(Wrapper.class));
@@ -572,29 +591,18 @@ class FarmRecordsServiceImplTest {
     }
 
     @Test
-    @DisplayName("submitGrow: 普通采收 farmType='harvest' 被接受并 INSERT（FIX-PLT-AD-PICK-FARMTYPE-001 回归守门）")
-    void submitGrow_harvest_accepted() {
-        // 背景：AppletPickServiceImpl.submitPick 对普通采收(is_pick=2)写 farm_type='harvest' 经此入库。
-        // 旧 isPlainGrowFarmType 漏列 'harvest' → mp「开始采摘」报「不支持的生长阶段农事类型: harvest」。
-        GrowRecordBo bo = new GrowRecordBo();
-        bo.setFarmType("harvest");
-        bo.setPlantId(7L);
-        bo.setPlotId(1L);
-        bo.setCropId(2L);
-        bo.setFarmBy(10L);
-        bo.setFarmDate(LocalDate.now());
-
-        when(baseMapper.insert(any(FarmRecords.class))).thenAnswer(inv -> {
-            ((FarmRecords) inv.getArgument(0)).setId(400L);
-            return 1;
-        });
-
-        Long id = service.submitGrow(bo);
-        assertThat(id).isEqualTo(400L);
-
-        ArgumentCaptor<FarmRecords> cap = ArgumentCaptor.forClass(FarmRecords.class);
-        verify(baseMapper, times(1)).insert(cap.capture());
-        assertThat(cap.getValue().getFarmType()).isEqualTo("harvest");
+    void lifecycleTypesCannotBeSubmittedThroughGrow() {
+        for (String type : List.of("sowing", "planting", "transplanting", "harvest_start", "harvest_end", "harvest")) {
+            GrowRecordBo single = new GrowRecordBo();
+            single.setFarmType(type);
+            GrowBatchBo batch = new GrowBatchBo();
+            batch.setFarmType(type);
+            assertThatThrownBy(() -> service.submitGrow(single))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("不支持");
+            assertThatThrownBy(() -> service.submitGrowBatch(batch))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("不支持");
+        }
+        verify(baseMapper, never()).insert(any(FarmRecords.class));
     }
 
     @Test
@@ -611,8 +619,11 @@ class FarmRecordsServiceImplTest {
         PlantDetails d = new PlantDetails();
         d.setId(55L);
         d.setPlantId(7L);
+        d.setPlotId(bo.getPlotId());
+        d.setCropId(bo.getCropId());
         d.setIsPick(1);
-        d.setHarvestStatus("picking");   // 未完成行 → completed 方向的更新目标
+        d.setHarvestStatus("picking");
+        d.setBeginHarvestdate(bo.getAdjustDate().minusDays(1));
         when(plantDetailsMapper.selectList(any(Wrapper.class))).thenReturn(List.of(d));
         when(plantDetailsMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
         when(baseMapper.insert(any(FarmRecords.class))).thenAnswer(inv -> {
@@ -639,8 +650,11 @@ class FarmRecordsServiceImplTest {
         // 调整日期走参数绑定（非字符串拼接），状态值也在同一 wrapper 参数里
         assertThat(uw.getParamNameValuePairs().values())
             .contains(LocalDate.of(2026, 7, 21), "completed");
-        // 留痕农事记录仍写一条 harvest_activity
-        verify(baseMapper).insert(any(FarmRecords.class));
+        ArgumentCaptor<FarmRecords> records = ArgumentCaptor.forClass(FarmRecords.class);
+        verify(baseMapper).insert(records.capture());
+        assertThat(records.getValue().getFarmType()).isEqualTo("harvest_end");
+        assertThat(records.getValue().getPlantDetailId()).isEqualTo(d.getId());
+        assertThat(records.getValue().getRemark()).isNull();
     }
 
     @Test
@@ -652,11 +666,14 @@ class FarmRecordsServiceImplTest {
         bo.setCropId(2L);
         bo.setPickStatus("picking");
         bo.setAdjustDate(LocalDate.of(2026, 7, 20));
-        bo.setTeamId(10L);
+        bo.setTeamIds(List.of(10L, 11L));
+        bo.setOperatorUserId(90L);
 
         PlantDetails d = new PlantDetails();
         d.setId(56L);
         d.setPlantId(7L);
+        d.setPlotId(bo.getPlotId());
+        d.setCropId(bo.getCropId());
         d.setIsPick(1);
         d.setHarvestStatus("pending");
         when(plantDetailsMapper.selectList(any(Wrapper.class))).thenReturn(List.of(d));
@@ -677,8 +694,70 @@ class FarmRecordsServiceImplTest {
         // picking 方向不写 end_harvestdate（完成日期归 completed 方向独占），班组落 harvest_by
         assertThat(sqlSet).doesNotContain("end_harvestdate");
         assertThat(sqlSet).contains("harvest_by");
+        assertThat(sqlSet).contains("activity_in_finished_at");
         assertThat(uw.getParamNameValuePairs().values())
             .contains(LocalDate.of(2026, 7, 20), "picking", 10L);
+        ArgumentCaptor<FarmRecords> records = ArgumentCaptor.forClass(FarmRecords.class);
+        verify(baseMapper).insert(records.capture());
+        FarmRecords row = records.getValue();
+        assertThat(row.getFarmType()).isEqualTo("harvest_start");
+        assertThat(row.getPlantDetailId()).isEqualTo(d.getId());
+        assertThat(row.getFarmBy()).isEqualTo(10L);
+        assertThat(row.getOperatorUserId()).isEqualTo(90L);
+        assertThat(row.getRemark()).isNull();
+        verify(teamLinkService).insertFarmTeams(601L, List.of(10L, 11L));
+    }
+
+    @Test
+    void adjustPlotPickStatus_repeatedPickingDoesNotWriteAnotherStart() {
+        PlotPickStatusBo bo = new PlotPickStatusBo();
+        bo.setPickStatus("picking");
+        bo.setAdjustDate(LocalDate.of(2026, 7, 22));
+        PlantDetails started = new PlantDetails();
+        started.setId(55L);
+        started.setHarvestStatus("picking");
+        started.setBeginHarvestdate(bo.getAdjustDate().minusDays(1));
+        when(plantDetailsMapper.selectList(any(Wrapper.class))).thenReturn(List.of(started));
+        when(plantDetailsMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
+
+        assertThat(service.adjustPlotPickStatus(bo)).isEqualTo(1);
+
+        verify(baseMapper, never()).insert(any(FarmRecords.class));
+    }
+
+    @Test
+    void adjustPlotPickStatus_directCompletionWritesBothEventsOnlyForTargetDetails() {
+        PlotPickStatusBo bo = new PlotPickStatusBo();
+        bo.setPlotId(1L);
+        bo.setCropId(2L);
+        bo.setPickStatus("completed");
+        bo.setAdjustDate(LocalDate.of(2026, 7, 22));
+        bo.setTeamId(10L);
+        PlantDetails pending = new PlantDetails();
+        pending.setId(55L);
+        pending.setPlotId(bo.getPlotId());
+        pending.setCropId(bo.getCropId());
+        pending.setHarvestStatus("pending");
+        PlantDetails picking = new PlantDetails();
+        picking.setId(56L);
+        picking.setPlotId(bo.getPlotId());
+        picking.setCropId(bo.getCropId());
+        picking.setHarvestStatus("picking");
+        picking.setBeginHarvestdate(bo.getAdjustDate().minusDays(1));
+        PlantDetails completed = new PlantDetails();
+        completed.setId(57L);
+        completed.setHarvestStatus("completed");
+        when(plantDetailsMapper.selectList(any(Wrapper.class))).thenReturn(List.of(pending, picking, completed));
+        when(plantDetailsMapper.update(isNull(), any(Wrapper.class))).thenReturn(2);
+
+        assertThat(service.adjustPlotPickStatus(bo)).isEqualTo(2);
+
+        ArgumentCaptor<FarmRecords> records = ArgumentCaptor.forClass(FarmRecords.class);
+        verify(baseMapper, times(3)).insert(records.capture());
+        assertThat(records.getAllValues()).extracting(FarmRecords::getFarmType)
+            .containsExactly("harvest_start", "harvest_end", "harvest_end");
+        assertThat(records.getAllValues()).extracting(FarmRecords::getPlantDetailId)
+            .containsExactly(55L, 55L, 56L);
     }
 
     @Test
@@ -687,7 +766,9 @@ class FarmRecordsServiceImplTest {
         // 已处理：tillage_break 去重 1 块、disaster 去重 2 块（同地块多次仍记 1，由 SQL COUNT DISTINCT 保证）
         when(baseMapper.selectTodayProcessedPlotCount(any())).thenReturn(List.of(
             Map.of("farmType", "tillage_break", "plotCount", 1),
-            Map.of("farmType", "disaster", "plotCount", 2)));
+            Map.of("farmType", "disaster", "plotCount", 2),
+            Map.of("farmType", "harvest_activity", "plotCount", 4)));
+        when(baseMapper.countTodayPickActivityPlots(any())).thenReturn(3);
         // 待处理：空地池 plot_status=1 共 5 块（12 工种共享）
         when(plotInfoMapper.selectCount(any())).thenReturn(5L);
 
@@ -696,6 +777,7 @@ class FarmRecordsServiceImplTest {
         assertThat(vo.getProcessedCount()).hasSize(12);
         assertThat(vo.getProcessedCount().get("tillage_break")).isEqualTo(1);
         assertThat(vo.getProcessedCount().get("disaster")).isEqualTo(2);
+        assertThat(vo.getProcessedCount().get("harvest_activity")).isEqualTo(3);
         assertThat(vo.getProcessedCount().get("fertilize")).isEqualTo(0);
         assertThat(vo.getProcessedCount().keySet())
             .containsExactly("tillage_break", "tillage_prepare", "fertilize",

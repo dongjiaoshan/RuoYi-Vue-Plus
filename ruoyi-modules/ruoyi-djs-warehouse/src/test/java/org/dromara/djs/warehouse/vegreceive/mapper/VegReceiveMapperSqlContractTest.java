@@ -261,15 +261,15 @@ class VegReceiveMapperSqlContractTest {
     }
 
     @Test
-    @DisplayName("row101·候选与 enabled 判定同一套产品条件：支持外购的果蔬产品 + 有效果蔬原料 + 未删配置")
+    @DisplayName("外购追溯地块候选和启用判定都支持果蔬及干货，且配置有效")
     void purchaseTraceConfigConditionsAreShared() throws Exception {
         for (String method : new String[]{"selectPurchaseTracePlots", "countPurchaseTraceConfig"}) {
             String sql = sqlOf(method, Long.class);
             assertThat(sql).as(method)
                 .contains("o.id = t.product_id and o.tenant_id = '1001' and o.del_flag = '0' "
-                    + "and o.belong_type = 'vegetable' and o.is_buy_out = 1")
+                    + "and o.belong_type in ('vegetable', 'dry_good') and o.product_type = 1 and o.is_buy_out = 1")
                 .contains("m.id = t.material_product_id and m.tenant_id = '1001' and m.del_flag = '0' "
-                    + "and m.belong_type = 'vegetable' and m.product_attr = 2")
+                    + "and m.belong_type in ('vegetable', 'dry_good') and m.product_type = 1 and m.product_attr = 2")
                 .contains("t.del_flag = '0'", "t.product_id = #{productid}");
         }
     }
